@@ -33,7 +33,11 @@
     return fetch(path, opts).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (data) {
         if (r.status === 401 && path !== '/api/login') { showLogin(); throw new Error('login'); }
-        if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
+        if (!r.ok) {
+          var err = new Error(data.error || ('Error ' + r.status));
+          err.status = r.status; err.upgrade = !!data.upgrade; err.next_at = data.next_at || null;
+          throw err;
+        }
         return data;
       });
     });
@@ -50,6 +54,7 @@
 
   function showApp() {
     $('#login').hidden = true; $('#app').hidden = false; $('#tabs').hidden = false;
+    loadStore();
     startPolling();
   }
 
@@ -128,7 +133,7 @@
 
   function render() {
     var s = state;
-    renderSetup(s); renderComputer(s);
+    renderSetup(s); renderComputer(s); renderPremium(s); renderAlbums(s);
     $('#pill').textContent = (s.setup && s.setup.state === 'running') ? 'Getting ready (one time)...' : pillText(s);
     $('#outDir').textContent = s.out_dir;
     $('#infoOut').textContent = s.out_dir;
@@ -185,7 +190,13 @@
   function loadFiles() {
     api('/api/files').then(function (d) {
       var ul = $('#files'), frag = document.createDocumentFragment();
-      d.files.forEach(function (f) {
+      var groups = {}, order = [];
+      d.files.forEach(function (f) { var g = f.album || ''; if (!groups[g]) { groups[g] = []; order.push(g); } groups[g].push(f); });
+      order.sort(function (a, b) { if (!a) return 1; if (!b) return -1; return a.toLowerCase() < b.toLowerCase() ? -1 : 1; });
+      order.forEach(function (g) {
+        var head = el('li', 'group-title'); head.appendChild(el('span', null, g || 'No album')); head.appendChild(el('span', null, String(groups[g].length)));
+        frag.appendChild(head);
+        groups[g].forEach(function (f) {
         var li = el('li', 'file');
         var a = el('a'); a.href = '/files/' + f.path.split('/').map(encodeURIComponent).join('/'); a.setAttribute('download', f.name);
         a.appendChild(el('span', 'badge ' + (f.name.toLowerCase().slice(-4) === '.mp4' ? 'mp4' : 'mp3'), f.name.slice(-3).toUpperCase()));
@@ -194,6 +205,7 @@
         meta.appendChild(el('div', 'sub', size(f.size) + ' - ' + new Date(f.mtime * 1000).toLocaleString()));
         a.appendChild(meta); a.appendChild(el('span', 'dl', 'Save'));
         li.appendChild(a); frag.appendChild(li);
+        });
       });
       ul.replaceChildren ? ul.replaceChildren(frag) : (ul.innerHTML = '', ul.appendChild(frag));
       $('#filesEmpty').hidden = d.files.length > 0;
@@ -233,7 +245,89 @@
   // ---------------------------------------------------------------- actions
   function wrap(promise, ok) {
     return promise.then(function (r) { if (ok) toast(ok); refresh(); return r; })
-      .catch(function (e) { if (e.message !== 'login') toast(e.message); });
+      .catch(function (e) {
+        if (e.message === 'login') return;
+        if (e.upgrade) showUpgrade(e.message, e.next_at); else toast(e.message);
+      });
+  }
+
+  // ---------------------------------------------------------------- Free / Premium
+  var store = null;
+  function loadStore() {
+    api('/api/store').then(function (d) { store = d; if (state) renderPremium(state); }).catch(function () {});
+  }
+  function isPremium(s) { return !s.license || s.license.premium; }
+
+  function showUpgrade(msg, nextAt) {
+    var t = msg + (nextAt ? ' Next free download: ' + clock(nextAt) + '.' : '');
+    $('#upgradeText').textContent = t;
+    $('#upgradeBox').hidden = false;
+    setTab('add');
+    $('#upgradeBox').scrollIntoView({ block: 'center' });
+  }
+
+  function goPremium() { setTab('settings'); var c = $('#premiumCard'); if (c) c.scrollIntoView(); }
+
+  function renderPremium(s) {
+    var premium = isPremium(s), price = (store && store.price) || '$0.99';
+    // Premium card
+    var st = $('#premStatus');
+    if (premium) {
+      st.textContent = 'Premium is active on this device' + (s.license && s.license.id ? ' (code ' + s.license.id + ')' : '') + '. Queue as many links as you like.';
+      st.className = 'prem-status prem-ok';
+    } else {
+      st.textContent = 'Free version: one download at a time, ' + (s.free_per_hour || 3) + ' files per hour.';
+      st.className = 'prem-status';
+    }
+    $('#premFree').hidden = premium;
+    $('#deactivateBtn').hidden = !premium;
+    $('#premMsg').textContent = (store && store.message) || 'Premium lets you queue as many links as you like. They download automatically, 3 files per hour.';
+    var buy = $('#buyBtn');
+    if (store && store.url) { buy.hidden = false; buy.href = store.url; buy.textContent = 'Get Premium - ' + price; }
+    else { buy.hidden = true; }
+    // Add tab notice
+    var bar = $('#freeBar');
+    bar.hidden = premium;
+    if (!premium) {
+      var q = s.quota || { used: 0, count: s.free_per_hour || 3 };
+      var txt = 'Free version: one file at a time, ' + q.count + ' per hour. Used ' + q.used + ' of ' + q.count + ' this hour.';
+      if (q.used >= q.count && q.next_at) txt += ' Next one at ' + clock(q.next_at) + '.';
+      $('#freeText').textContent = txt;
+      $('#freeUpgrade').textContent = 'Get Premium to queue links - ' + price;
+    } else { $('#upgradeBox').hidden = true; }
+    $('#upgradeBuy').textContent = 'Get Premium - ' + price;
+    // Limit card is a Premium feature
+    var lock = $('#limitLock');
+    lock.hidden = premium;
+    if (!premium) lock.textContent = 'Free version: fixed at ' + (s.free_per_hour || 3) + ' files per hour. Premium lets you queue links and change this.';
+    var ids = ['#limCount', '#limA', '#limU1', '#limB', '#limU2', '#limSave'];
+    if (!premium) {
+      ids.forEach(function (id) { $(id).disabled = true; });
+      lock.dataset.on = '1';
+    } else if (lock.dataset.on === '1') {                 // just unlocked: switch the controls back on
+      ids.forEach(function (id) { $(id).disabled = false; });
+      link($('#limU1'), $('#limB'), $('#limU2'), $('#limU2').value);
+      lock.dataset.on = '';
+    }
+  }
+
+  // ---------------------------------------------------------------- albums
+  var pendingAlbum = null;
+  function savedAlbum() { try { return localStorage.getItem('ytdl_album') || ''; } catch (e) { return ''; } }
+  function renderAlbums(s) {
+    var sel = $('#album'), names = s.albums || [];
+    var key = names.join('\u0001');
+    if (sel.dataset.key === key && pendingAlbum === null) return;
+    var want = pendingAlbum !== null ? pendingAlbum : (sel.dataset.key === undefined ? savedAlbum() : sel.value);
+    sel.innerHTML = '';
+    var o = el('option', null, 'No album'); o.value = ''; sel.appendChild(o);
+    names.forEach(function (n) { var x = el('option', null, n); x.value = n; sel.appendChild(x); });
+    var nw = el('option', null, '+ Create a new album...'); nw.value = '__new__'; sel.appendChild(nw);
+    sel.dataset.key = key;
+    sel.value = (want === '__new__' || names.indexOf(want) >= 0) ? want : '';
+    if (sel.value !== want) sel.value = '';
+    pendingAlbum = null;
+    $('#newAlbum').hidden = sel.value !== '__new__';
   }
 
   function setTab(name) {
@@ -244,7 +338,7 @@
     });
     window.scrollTo(0, 0);
     if (name === 'files') loadFiles();
-    if (name === 'settings' && state) hydrateSettings();
+    if (name === 'settings') { loadStore(); if (state) hydrateSettings(); }
   }
 
   function init() {
@@ -272,9 +366,17 @@
       if ($('#mp4').checked) kinds.push('mp4');
       var urls = $('#urls').value.split(/\s+/).filter(Boolean);
       if (!urls.length) { toast('Paste at least one link.'); return; }
-      wrap(api('/api/add', { urls: urls, kinds: kinds, name: $('#name').value, quality: $('#quality').value, subfolder: $('#subfolder').value }))
+      var album = $('#album').value;
+      if (album === '__new__') {
+        album = $('#newAlbum').value.trim();
+        if (!album) { toast('Type a name for the new album.'); $('#newAlbum').focus(); return; }
+      }
+      $('#upgradeBox').hidden = true;
+      wrap(api('/api/add', { urls: urls, kinds: kinds, name: $('#name').value, quality: $('#quality').value, album: album }))
         .then(function (r) {
           if (!r) return;
+          try { localStorage.setItem('ytdl_album', album); } catch (e) { }
+          if ($('#album').value === '__new__') { pendingAlbum = album; $('#newAlbum').value = ''; }
           $('#urls').value = ''; $('#name').value = '';
           toast('Added ' + r.added.length + ' to the queue' + (r.skipped.length ? ' (' + r.skipped.length + ' skipped)' : ''));
           setTab('queue');
@@ -302,6 +404,23 @@
       var t = new Date($('#pUntil').value).getTime();
       if (!t) { toast('Pick a date and time first.'); return; }
       wrap(api('/api/pause', { mode: 'until', until: t / 1000 }), 'Paused');
+    });
+    $('#album').addEventListener('change', function () {
+      $('#newAlbum').hidden = $('#album').value !== '__new__';
+      if (!$('#newAlbum').hidden) $('#newAlbum').focus();
+    });
+    $('#freeUpgrade').addEventListener('click', goPremium);
+    $('#upgradeEnter').addEventListener('click', function () { goPremium(); $('#codeInput').focus(); });
+    $('#upgradeBuy').addEventListener('click', function () {
+      if (store && store.url) { window.open(store.url, '_blank', 'noopener'); } else { goPremium(); }
+    });
+    $('#activateBtn').addEventListener('click', function () {
+      var code = $('#codeInput').value;
+      if (!code.trim()) { toast('Paste your activation code first.'); return; }
+      wrap(api('/api/activate', { code: code }), 'Premium unlocked - thank you!').then(function (r) { if (r) $('#codeInput').value = ''; });
+    });
+    $('#deactivateBtn').addEventListener('click', function () {
+      if (confirm('Remove Premium from this device? You can activate it again with your code.')) wrap(api('/api/deactivate', {}), 'Premium removed');
     });
     $('#setupBtn').addEventListener('click', function () { wrap(api('/api/setup', {})); });
     $('#lanToggle').addEventListener('change', function () {

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Static checks on dist/YouTubeDownloader.apk (there is no Android device or emulator in this environment).
+# Static checks on release/YouTubeDownloader.apk (there is no Android device or emulator in this environment).
 set -e
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"; APK="$ROOT/dist/YouTubeDownloader.apk"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; APK="$ROOT/release/YouTubeDownloader.apk"
 B="$(aapt dump badging "$APK")"
 echo "$B" | grep -q "package: name='com.hdumo.ytdownloader'" && echo "PASS  package name"
 echo "$B" | grep -q "launchable-activity: name='com.hdumo.ytdownloader.MainActivity'" && echo "PASS  launcher activity present"

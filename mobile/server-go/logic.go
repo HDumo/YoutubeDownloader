@@ -41,6 +41,13 @@ func cleanName(name string) string {
 	return truncRunes(n, 150)
 }
 
+var reCtl = regexp.MustCompile("[\x00-\x1f]")
+
+// cleanAlbum is the album name shown to the user and written into the file's album tag.
+func cleanAlbum(name string) string {
+	return truncRunes(strings.TrimSpace(reCtl.ReplaceAllString(name, "")), 100)
+}
+
 func cleanSubfolder(name string) string {
 	n := strings.TrimSpace(name)
 	n = reBadChars.ReplaceAllString(n, "_")
@@ -203,6 +210,11 @@ func buildArgs(j *Job, outDir, ffmpegLoc string) []string {
 		args = append(args, "-x", "--audio-format", "mp3", "--audio-quality", "0")
 	}
 	args = append(args, "--no-playlist", "--newline", "--windows-filenames", "--embed-metadata")
+	if j.Album != "" {
+		// write the album tag: copy an always-present field into meta_album, then replace its text with the album name
+		args = append(args, "--parse-metadata", "%(id)s:%(meta_album)s",
+			"--replace-in-metadata", "meta_album", ".+", strings.ReplaceAll(j.Album, "\\", "\\\\"))
+	}
 	if ffmpegLoc != "" {
 		args = append(args, "--ffmpeg-location", ffmpegLoc)
 	}

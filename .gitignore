@@ -7,3 +7,7 @@ __pycache__/
 mobile/android/build/
 mobile/server-go/web/
 mobile/server-go/build/
+.secrets/
+bundle/cache/
+release/
+installer/cache/

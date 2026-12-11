@@ -98,8 +98,8 @@ def run_device(pw, label, ctx_opts, impl="python"):
 
         # ---- files tab ----
         page.click('#tabs button[data-tab="files"]')
-        expect(page.locator("#files li").first).to_be_visible()
-        n = page.locator("#files li").count()
+        expect(page.locator("#files li.file").first).to_be_visible()
+        n = page.locator("#files li.file").count()
         href = page.locator("#files a").first.get_attribute("href")
         resp = page.request.get(base + href)
         check(P + "files tab lists %d files and each can be saved" % n, n >= 4 and resp.status == 200 and len(resp.body()) > 1000)
@@ -184,6 +184,139 @@ def run_device(pw, label, ctx_opts, impl="python"):
         except Exception: pass
     finally:
         browser.close(); srv.close()
+
+
+def run_tier_ui(pw, impl):
+    """Free version limits, buying/activating Premium, and albums - driven in a real (iPhone-sized) browser."""
+    import http.server, json as _json
+    P = "Tier+Album (%s): " % impl
+    class Store(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a, **k): pass
+        def do_GET(self):
+            body = _json.dumps({"name": "YouTube Downloader Premium", "price": "$0.99", "url": "https://example.com/buy-premium",
+                                "message": "Premium lets you queue as many links as you like."}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+    store = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Store)
+    threading.Thread(target=store.serve_forever, daemon=True).start()
+    srv = CT.Srv(impl, premium=False, pin=PIN, env={"YTDL_STORE_URL": "http://127.0.0.1:%d/store.json" % store.server_address[1]}).start()
+    srv.login()                                              # (for reading the server state in the checks)
+    base = "http://127.0.0.1:%d" % srv.port
+    browser = pw.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
+    ctx = browser.new_context(**dict(pw.devices["iPhone 13"])); page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" and not any(c in m.text for c in ("status of 40", "status of 402")) else None)
+    page.on("dialog", lambda d: d.accept())
+    shot = lambda n: page.screenshot(path=os.path.join(SHOTS, "Tier-%s-%s.png" % (impl, n)), full_page=True)
+    try:
+        page.goto(base); page.fill("#pin", PIN); page.click("#loginForm button[type=submit]")
+        expect(page.locator("#app")).to_be_visible()
+        # ---- Free version basics
+        expect(page.locator("#freeBar")).to_be_visible()
+        expect(page.locator("#freeText")).to_contain_text("Free version: one file at a time, 3 per hour. Used 0 of 3")
+        check(P + "Add tab explains the Free limits (one file at a time, 3 per hour, 0 of 3 used)", True)
+        shot("1-add-free")
+        page.click('#tabs button[data-tab="settings"]')
+        expect(page.locator("#premStatus")).to_contain_text("Free version")
+        expect(page.locator("#buyBtn")).to_be_visible(timeout=15000)
+        check(P + "Settings shows the price and a Buy button with the store link",
+              "$0.99" in page.locator("#buyBtn").inner_text() and page.locator("#buyBtn").get_attribute("href") == "https://example.com/buy-premium")
+        check(P + "hourly-limit controls are locked in Free", page.locator("#limSave").is_disabled() and page.locator("#limitLock").is_visible())
+        shot("2-premium-card")
+        # ---- no queue: 2 files at once is refused
+        page.click('#tabs button[data-tab="add"]')
+        page.check("#mp4"); page.fill("#urls", "https://youtu.be/both1"); page.click("#addBtn")
+        expect(page.locator("#upgradeBox")).to_be_visible()
+        expect(page.locator("#upgradeText")).to_contain_text("one file at a time")
+        check(P + "MP3+MP4 together (2 files) is refused with an upgrade offer", page.locator("#queue li").count() == 0)
+        shot("3-upgrade-offer")
+        page.uncheck("#mp4")
+        page.fill("#urls", "https://youtu.be/wait-nq"); page.click("#addBtn")
+        page.wait_for_selector("#queue li.s-downloading")
+        check(P + "one link at a time is accepted", True)
+        page.click('#tabs button[data-tab="add"]')
+        page.fill("#urls", "https://youtu.be/second-nq"); page.click("#addBtn")
+        expect(page.locator("#upgradeText")).to_contain_text("no queue")
+        check(P + "a second link while one is downloading: 'no queue' + upgrade offer", len(srv.state()["jobs"]) == 1)
+        page.wait_for_function("document.querySelectorAll('#queue li.s-done').length >= 1", timeout=20000)
+        # ---- three files per hour, then the Free limit
+        page.click('#tabs button[data-tab="add"]')
+        for n in range(2):
+            page.fill("#urls", "https://youtu.be/hour%d" % n); page.click("#addBtn")
+            page.wait_for_function("document.querySelectorAll('#queue li.s-done').length >= %d" % (n + 2), timeout=30000)
+            page.click('#tabs button[data-tab="add"]')
+        used = srv.state()["quota"]["used"]
+        check(P + "three files used the Free allowance", used == 3, used)
+        page.fill("#urls", "https://youtu.be/fourth"); page.click("#addBtn")
+        expect(page.locator("#upgradeText")).to_contain_text("3 files per hour")
+        expect(page.locator("#upgradeText")).to_contain_text("Next free download")
+        expect(page.locator("#freeText")).to_contain_text("Used 3 of 3")
+        check(P + "4th file in the hour: refused, shows when the next one is free", len(srv.state()["jobs"]) == 3)
+        shot("4-limit-reached")
+        # ---- activate Premium
+        page.click("#upgradeEnter")
+        expect(page.locator("#codeInput")).to_be_visible()
+        page.fill("#codeInput", "YTDP-NOT-A-REAL-CODE"); page.click("#activateBtn")
+        expect(page.locator("#toast")).to_contain_text("not valid")
+        check(P + "a wrong code is rejected", not srv.state()["license"]["premium"])
+        page.fill("#codeInput", CT.OTHER_CODE); page.click("#activateBtn")
+        expect(page.locator("#toast")).to_contain_text("not valid")
+        check(P + "a code signed by someone else is rejected", not srv.state()["license"]["premium"])
+        page.fill("#codeInput", "  " + CT.TEST_CODE.lower() + " "); page.click("#activateBtn")
+        expect(page.locator("#toast")).to_contain_text("Premium unlocked")
+        expect(page.locator("#premStatus")).to_contain_text("Premium is active")
+        check(P + "the right code unlocks Premium (pasted in lower case with spaces)", srv.state()["license"]["premium"])
+        check(P + "limit controls unlock", page.locator("#limSave").is_enabled() and page.locator("#limitLock").is_hidden())
+        shot("5-premium-active")
+        # ---- Premium queue + 3 per hour by default
+        page.click('#tabs button[data-tab="add"]')
+        expect(page.locator("#freeBar")).to_be_hidden()
+        page.fill("#urls", "https://youtu.be/pq1\nhttps://youtu.be/pq2\nhttps://youtu.be/pq3"); page.click("#addBtn")
+        expect(page.locator("#queue li")).to_have_count(6)
+        check(P + "Premium queues many links at once", True)
+        expect(page.locator("#pill")).to_contain_text("Limit reached", timeout=15000)
+        check(P + "Premium waits for the hourly allowance (default 3 per hour)", True)
+        shot("6-premium-queue")
+        # ---- albums
+        page.click('#tabs button[data-tab="add"]')
+        check(P + "album dropdown starts with 'No album'", page.locator("#album option").first.inner_text() == "No album")
+        page.select_option("#album", "__new__")
+        expect(page.locator("#newAlbum")).to_be_visible()
+        page.click('#tabs button[data-tab="settings"]')
+        page.fill("#limCount", "0"); page.click("#limSave")
+        expect(page.locator("#toast")).to_contain_text("Limit saved")
+        page.click('#tabs button[data-tab="queue"]'); page.click("#clearBtn")
+        page.wait_for_function("document.querySelectorAll('#queue li.s-queued').length === 0", timeout=40000)
+        page.click("#clearBtn")
+        page.click('#tabs button[data-tab="add"]')
+        page.select_option("#album", "__new__"); page.fill("#newAlbum", "Road Trip")
+        page.fill("#urls", "https://youtu.be/albumtrack1"); page.click("#addBtn")
+        page.wait_for_selector("#queue li.s-done", timeout=20000)
+        page.click('#tabs button[data-tab="add"]')
+        check(P + "the new album appears in the dropdown and stays selected", page.locator("#album").input_value() == "Road Trip"
+              and "Road Trip" in page.locator("#album option").all_inner_texts())
+        shot("7-album-dropdown")
+        page.fill("#urls", "https://youtu.be/albumtrack2"); page.click("#addBtn")
+        page.wait_for_function("document.querySelectorAll('#queue li.s-done').length >= 2", timeout=20000)
+        check(P + "the file lands in the album's folder", os.path.isdir(os.path.join(srv.out, "Road Trip"))
+              and len(os.listdir(os.path.join(srv.out, "Road Trip"))) == 2)
+        page.click('#tabs button[data-tab="files"]')
+        expect(page.locator("#files li.group-title").first).to_contain_text("Road Trip")
+        check(P + "Files tab groups downloads by album", "Road Trip" in page.locator("#files li.group-title").all_inner_texts()[0]
+              and page.locator("#files li.group-title").first.inner_text().strip().endswith("2"))
+        shot("8-files-by-album")
+        page.reload(); expect(page.locator("#app")).to_be_visible()
+        page.click('#tabs button[data-tab="add"]')
+        expect(page.locator("#album")).to_have_value("Road Trip")
+        check(P + "the last album is remembered after a reload", True)
+        check(P + "no JavaScript errors", not errors, errors[:3])
+    except Exception as exc:
+        check(P + "UNEXPECTED: " + type(exc).__name__ + ": " + str(exc)[:400], False)
+        try: shot("error")
+        except Exception: pass
+    finally:
+        browser.close(); srv.close(); store.shutdown()
 
 
 def run_go_computer_ui(pw):
@@ -284,6 +417,8 @@ with sync_playwright() as pw:
         run_device(pw, "Pixel7", dict(dev["Pixel 7"]), impl)
         run_device(pw, "Desktop", dict(viewport={"width": 1280, "height": 800}), impl)
         run_device(pw, "iPhoneDark", dict(dev["iPhone 13"], color_scheme="dark"), impl)
+    for impl in IMPLS:
+        run_tier_ui(pw, impl)
     if "go" in IMPLS:
         run_go_computer_ui(pw)
 

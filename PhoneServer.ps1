@@ -22,6 +22,7 @@ $YtDlp     = Join-Path $ToolsDir 'yt-dlp.exe'
 $Ffmpeg    = Join-Path $ToolsDir 'ffmpeg.exe'
 $PyDir     = Join-Path $ToolsDir 'python'
 $PyExe     = Join-Path $PyDir 'python.exe'
+$GoServer  = Join-Path $ToolsDir 'ytdl-server.exe'          # bundled with the installer: nothing to download
 $Server    = Join-Path (Join-Path (Join-Path $AppDir 'mobile') 'server') 'ytdl_server.py'
 $MainApp   = Join-Path $AppDir 'YouTubeMP3.ps1'
 $PythonUrl = 'https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip'
@@ -41,7 +42,7 @@ try {
     Write-Host '  YouTube Downloader - phone / tablet access' -ForegroundColor Cyan
     Write-Host ''
 
-    if (-not (Test-Path $Server)) { throw "Server files are missing: $Server" }
+    if (-not ((Test-Path $GoServer) -or (Test-Path $Server))) { throw "Server files are missing: $GoServer" }
 
     # 1) yt-dlp + ffmpeg (shared with the desktop app)
     if (-not ((Test-Path $YtDlp) -and (Test-Path $Ffmpeg))) {
@@ -52,8 +53,8 @@ try {
         if (-not ((Test-Path $YtDlp) -and (Test-Path $Ffmpeg))) { throw 'Could not download yt-dlp / ffmpeg.' }
     }
 
-    # 2) a private copy of Python (embeddable zip - no installer, no admin rights)
-    if (-not (Test-Path $PyExe)) {
+    # 2) a private copy of Python - only needed when the bundled server program is not there (portable copy)
+    if ((-not (Test-Path $GoServer)) -and (-not (Test-Path $PyExe))) {
         Write-Host '  Getting Python (about 10 MB, one time)...'
         $zip = Join-Path ([IO.Path]::GetTempPath()) 'ytdl-python-embed.zip'
         Get-File $PythonUrl $zip
@@ -81,7 +82,11 @@ try {
     Write-Host ''
     Write-Host '  Starting the server. If Windows asks about the firewall, choose "Private networks" > Allow access.' -ForegroundColor Yellow
     Write-Host ''
-    & $PyExe $Server --port $Port --out $Out --data $dataDir --yt-dlp $YtDlp --ffmpeg-location $ToolsDir
+    if (Test-Path $GoServer) {
+        & $GoServer --port $Port --bind 0.0.0.0 --out $Out --data $dataDir --yt-dlp $YtDlp --ffmpeg-location $ToolsDir --no-setup
+    } else {
+        & $PyExe $Server --port $Port --out $Out --data $dataDir --yt-dlp $YtDlp --ffmpeg-location $ToolsDir
+    }
     $code = $LASTEXITCODE
     if ($code -ne 0) { throw "The server stopped with exit code $code." }
 } catch {

@@ -4,22 +4,24 @@ Works on **Intel and Apple Silicon Macs running macOS 11 (Big Sur) or newer.** N
 
 ## Install
 
-1. Download **[YouTubeDownloader-macOS.zip](https://github.com/HDumo/YoutubeDownloader/raw/main/dist/YouTubeDownloader-macOS.zip)** and double-click it to unzip.
+1. Download **[YouTubeDownloader-macOS.zip](https://github.com/HDumo/YoutubeDownloader/releases/latest/download/YouTubeDownloader-macOS.zip)** and double-click it to unzip.
 2. Drag **YouTube Downloader.app** into your **Applications** folder.
 3. Open it. macOS will block it the first time (the app is not signed with a paid Apple developer certificate). Do **one** of these:
    * **macOS 15 Sequoia and newer:** click **Done**, open **System Settings -> Privacy & Security**, scroll down, click **Open Anyway** next to *YouTube Downloader*, confirm with your password or Touch ID.
    * **macOS 14 and older:** Control-click (right-click) the app -> **Open** -> **Open**.
    * **Any version, in Terminal:** `xattr -cr "/Applications/YouTube Downloader.app"` then open it normally.
-4. **First start only:** a banner at the top of the page shows the one-time download of two free helpers, `yt-dlp` and `ffmpeg` (about 100 MB). If you already have them from Homebrew (`/opt/homebrew/bin` or `/usr/local/bin`) they are used instead.
+4. **Nothing else to download:** `yt-dlp` and `ffmpeg` (with the MP3 converter) are inside the app. On first start they are copied to the app's own folder (takes a second). The right build for Intel or Apple Silicon is chosen automatically.
 5. Your browser opens the app, already signed in. A **download-arrow icon** appears in the menu bar (top right).
 
 ## Use it
 
-1. **Add** tab: paste links (one per line), tick **MP3 (audio)**, **MP4 (video)**, or both; for MP4 choose a quality cap. Optional **Save as** (one link) and **Save in folder**. **Add to queue**.
+1. **Add** tab: paste links (one per line), tick **MP3 (audio)**, **MP4 (video)**, or both; for MP4 choose a quality cap. Choose an **Album** (existing, none, or **+ Create a new album...**). Optional **Save as** (one link). **Add to queue**.
+   *Free:* one link at a time, 3 files per hour, no queue. *Premium ($0.99 code):* **Settings -> Premium** -> paste the code -> **Activate**; then you can queue many links, 3 files per hour.
 2. **Queue** tab: live progress, cancel (x), retry, **Pause / Resume**, **Clear finished**. Items download one at a time, in order.
-3. **Files** tab: your finished files with a **Save** button (handy from a phone).
+3. **Files** tab: your finished files grouped by album, with a **Save** button (handy from a phone).
 4. **Settings** tab:
-   * **Limit downloads**: *max N downloads per A [unit] + B [smaller unit]* (for example 3 per 1 Hours + 30 Minutes).
+   * **Premium** card: status, buy link and activation code.
+   * **Limit downloads** (Premium): *max N downloads per A [unit] + B [smaller unit]* (for example 3 per 1 Hours + 30 Minutes).
    * **Pause now, resume in** A [unit] + B [smaller unit], or **Or pause until** a date and time.
    * **This computer** card:
      * **Let phones and tablets on my Wi-Fi use this** - shows the address to type on your iPhone/Android, plus the **PIN**. (macOS asks once whether to allow incoming connections - choose **Allow**.)
@@ -51,7 +53,7 @@ Closing the browser tab does **not** stop anything. Downloads continue in the ba
 | Problem | Fix |
 |---|---|
 | "Apple cannot check it for malicious software" | See step 3 above (Open Anyway / right-click Open / `xattr -cr`). |
-| Banner says setup could not finish | Check your internet connection, then **Try again** in the banner. |
+| Says "Premium" is needed | Free allows 3 files per hour and no queue. Activate a code in Settings -> Premium. |
 | Downloads suddenly fail | **Settings -> Update yt-dlp** (YouTube changes often). |
 | Page says "Cannot reach the server" | The app was quit. Open it again from Applications. |
 | Phone cannot connect | Wi-Fi switch on? Same network? Click **Allow** on the macOS firewall prompt. Guest Wi-Fi often blocks device-to-device traffic. |
@@ -59,7 +61,7 @@ Closing the browser tab does **not** stop anything. Downloads continue in the ba
 | Nothing opens | Open `http://127.0.0.1:8765` in your browser, or look at `server.log`. |
 
 ## How it works (for the curious)
-The app is a tiny launcher script plus a self-contained server program (written in Go, one build for Apple Silicon and one for Intel; no Python needed). The launcher copies the server to `~/Library/Application Support/YouTube Downloader/bin/` and starts it in the background; the server serves the same web app the phone edition uses and runs `yt-dlp`/`ffmpeg`. The optional menu-bar icon is a small macOS script (`menubar.js`) started by the server.
+The app is a tiny launcher script plus a self-contained server program (written in Go, one build for Apple Silicon and one for Intel; no Python needed). The launcher copies the server to `~/Library/Application Support/YouTube Downloader/bin/` and starts it in the background; the server serves the same web app the phone edition uses and runs the bundled `yt-dlp`/`ffmpeg`. The optional menu-bar icon is a small macOS script (`menubar.js`) started by the server.
 
 ## Honest limits
 * **Not notarized / not signed with an Apple Developer ID**, hence the one-time "Open Anyway". Notarization needs a paid Apple Developer account.
