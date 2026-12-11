@@ -1,10 +1,10 @@
 #!/bin/sh
-# Builds dist/YouTubeDownloader.apk without Gradle or Android Studio.
+# Builds release/YouTubeDownloader.apk without Gradle or Android Studio.
 # Needs (Ubuntu/Debian): apt install default-jdk-headless aapt apksigner zipalign dalvik-exchange android-sdk-platform-23
 set -e
 cd "$(dirname "$0")"
 ANDROID_JAR="${ANDROID_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar}"
-OUT="../../dist/YouTubeDownloader.apk"
+OUT="../../release/YouTubeDownloader.apk"
 KEYSTORE="ytdownloader.keystore"
 B=build
 rm -rf "$B"; mkdir -p "$B/classes" "$(dirname "$OUT")"

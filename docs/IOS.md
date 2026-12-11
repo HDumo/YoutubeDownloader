@@ -14,10 +14,10 @@ or Raspberry Pi) on the same Wi-Fi. It behaves like an app once added to the Hom
 
 ## Use it
 
-* **Add** tab: paste links, tick **MP3** / **MP4**, optional name and folder, **Add to queue**.
+* **Add** tab: paste links, tick **MP3** / **MP4**, choose an **Album** (or create one), optional name, **Add to queue**. *Free* = one link at a time, 3 files per hour; *Premium* ($0.99 code, Settings tab) = queue.
 * **Queue** tab: progress, cancel, retry, **Pause / Resume**.
-* **Files** tab: tap a file -> **Save**. Safari asks **Download**; the file lands in **Files -> Downloads** (iOS 13+). MP3 opens in Files / Music apps, MP4 in Photos or Files.
-* **Settings** tab: download **limit** (max N per A unit + B smaller unit), **pause for / until**, **Update yt-dlp**.
+* **Files** tab (grouped by album): tap a file -> **Save**. Safari asks **Download**; the file lands in **Files -> Downloads** (iOS 13+). MP3 opens in Files / Music apps, MP4 in Photos or Files.
+* **Settings** tab: **Premium** activation, download **limit** (Premium), **pause for / until**, **Update yt-dlp**.
 
 The downloads happen on the server, so the PC (or Android phone) must stay on with the server window open. Queued items keep going after you close the page.
 
@@ -30,7 +30,7 @@ Create a Shortcut (Shortcuts app -> **+**):
    * URL: `http://192.168.1.20:8765/api/add` (your address)
    * Method: **POST**
    * Headers: `X-PIN` = `your PIN`
-   * Request Body: **JSON** with `urls` = *List* containing **Shortcut Input**, and `kinds` = *List* containing the text `mp3` (add `mp4` for video too)
+   * Request Body: **JSON** with `urls` = *List* containing **Shortcut Input**, and `kinds` = *List* containing the text `mp3` (add `mp4` for video too); optionally `album` = text with an album name. Free accounts accept one link per share
 3. Add **Show Notification** ("Added to the queue"). Name it *Send to downloader*.
 
 Now in YouTube (or Safari) tap **Share -> Send to downloader**.

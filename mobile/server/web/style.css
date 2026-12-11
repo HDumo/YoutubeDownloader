@@ -84,6 +84,14 @@ input[type=number].num{width:84px;text-align:center}select.unit{width:auto;min-w
   padding:10px 16px;border-radius:12px;font-size:14px;z-index:30;max-width:90vw;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.3)}
 @media (min-width:760px){ .tabs{max-width:720px;left:50%;transform:translateX(-50%);border-radius:16px 16px 0 0;border:1px solid var(--line)} }
 
+.notice{background:var(--accent-soft);color:var(--ink);border-radius:var(--radius);padding:12px 14px;font-size:14px;display:flex;flex-direction:column;gap:8px}
+.notice.warn{border:1px solid var(--accent)}
+.btn.small{min-height:38px;font-size:14px;align-self:flex-start}
+.prem-status{font-weight:650;margin:0 0 6px}.prem-ok{color:var(--ok)}
+.btn.center-text{display:flex;align-items:center;justify-content:center;text-decoration:none}
+.lock{padding:8px 10px;border-radius:10px;background:var(--bg)}
+.group-title{list-style:none;font-weight:650;font-size:14px;color:var(--muted);margin:10px 4px 0;display:flex;justify-content:space-between}
+#codeInput{font-family:ui-monospace,Consolas,monospace;font-size:14px}
 .banner{background:var(--accent-soft);color:var(--ink);padding:10px 16px;border-bottom:1px solid var(--line)}
 .banner-text{font-size:14px;font-weight:600;margin-bottom:6px}
 .banner .btn{min-height:40px;margin-top:8px}

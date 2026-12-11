@@ -186,6 +186,7 @@ func main() {
 		os.Exit(2)
 	}
 	m.start()
+	go m.autoUpdateYtdlp()
 	if !*noSetup {
 		m.setup.start()
 	}

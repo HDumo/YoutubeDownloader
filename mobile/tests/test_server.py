@@ -1,6 +1,11 @@
 import http.client, json, os, sys, tempfile, threading, time, unittest, importlib.util
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+_mc = importlib.util.spec_from_file_location("make_code", os.path.join(HERE, "..", "..", "tools", "license", "make_code.py"))
+MC = importlib.util.module_from_spec(_mc); _mc.loader.exec_module(MC)
+TEST_SEED = bytes([7]) * 32
+os.environ["YTDL_LICENSE_PUBKEY"] = MC.public_from_seed(TEST_SEED).hex()     # throwaway key, set before the server loads
+TEST_CODE = MC.make_code(TEST_SEED)
 spec = importlib.util.spec_from_file_location("ytdl_server", os.path.join(HERE, "..", "server", "ytdl_server.py"))
 S = importlib.util.module_from_spec(spec); spec.loader.exec_module(S)
 FAKE = [sys.executable, os.path.join(HERE, "fake_ytdlp.py")]
@@ -14,6 +19,8 @@ class Env:
         self.data = data or os.path.join(self.tmp.name, "data")
         self.out = out or os.path.join(self.tmp.name, "out")
         self.mgr = S.Manager(self.data, self.out, FAKE, None, PIN)
+        self.mgr.activate(TEST_CODE)                    # Premium: these tests queue many files
+        self.mgr.set_limit({"count": 0})
         self.httpd = S.make_server(self.mgr, "127.0.0.1", 0)
         self.port = self.httpd.server_address[1]
         self.mgr.start()

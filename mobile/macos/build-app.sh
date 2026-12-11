@@ -1,15 +1,17 @@
 #!/bin/sh
-# Builds dist/YouTubeDownloader-macOS.zip (a double-clickable "YouTube Downloader.app") on any computer with Go + Python/Pillow.
+# Builds release/YouTubeDownloader-macOS.zip (a double-clickable "YouTube Downloader.app", yt-dlp + ffmpeg included)
+# on any computer with Go, curl and Python/Pillow.
 set -e
 cd "$(dirname "$0")"
 sh ../server-go/build.sh mac >/dev/null
+for f in yt-dlp_macos ffmpeg-darwin-arm64 ffmpeg-darwin-x64; do [ -s "../../bundle/cache/$f" ] || { sh ../../bundle/fetch-tools.sh; break; }; done
 python3 - <<'PY'
-import os, plistlib, stat, zipfile, io
+import hashlib, os, plistlib, stat, zipfile, io
 from PIL import Image
 
 ROOT = os.path.abspath("../..")
 APP = "YouTube Downloader.app"
-VERSION = "2.1.0"
+VERSION = "3.0.0"
 files = {}          # path inside the zip -> (bytes, mode)
 
 def add(path, data, mode=0o644):
@@ -36,12 +38,23 @@ buf = io.BytesIO(); src.save(buf, format="ICNS"); add(APP + "/Contents/Resources
 
 # --- helper + both server binaries
 add(APP + "/Contents/Resources/menubar.js", rd("menubar.js"))
+# the programs that do the downloading / converting (checked by bundle/fetch-tools.sh)
+cache = os.path.join(ROOT, "bundle", "cache")
+ytdlp = rd(os.path.join(cache, "yt-dlp_macos"))
+add(APP + "/Contents/Resources/tools/yt-dlp", ytdlp, 0o755)
+add(APP + "/Contents/Resources/tools/ffmpeg-arm64", rd(os.path.join(cache, "ffmpeg-darwin-arm64")), 0o755)
+add(APP + "/Contents/Resources/tools/ffmpeg-x64", rd(os.path.join(cache, "ffmpeg-darwin-x64")), 0o755)
+add(APP + "/Contents/Resources/tools/.bundle", (VERSION + "-" + hashlib.sha256(ytdlp).hexdigest()[:12]).encode())
+add(APP + "/Contents/Resources/THIRD-PARTY-NOTICES.md", rd(os.path.join(ROOT, "THIRD-PARTY-NOTICES.md")))
+add(APP + "/Contents/Resources/licenses/GPL-3.0.txt", rd(os.path.join(ROOT, "licenses", "GPL-3.0.txt")))
+add(APP + "/Contents/Resources/licenses/yt-dlp-UNLICENSE.txt", rd(os.path.join(ROOT, "licenses", "yt-dlp-UNLICENSE.txt")))
+add("THIRD-PARTY-NOTICES.md", rd(os.path.join(ROOT, "THIRD-PARTY-NOTICES.md")))
 for arch in ("arm64", "amd64"):
     add(APP + "/Contents/Resources/bin/ytdl-server-" + arch, rd(os.path.join(ROOT, "mobile", "server-go", "build", "ytdl-server-darwin-" + arch)), 0o755)
 
 add("READ ME FIRST.txt", open("READ-ME-FIRST.txt", "rb").read())
 
-out = os.path.join(ROOT, "dist", "YouTubeDownloader-macOS.zip")
+out = os.path.join(ROOT, "release", "YouTubeDownloader-macOS.zip")
 os.makedirs(os.path.dirname(out), exist_ok=True)
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     # directory entries first (some unzip tools need them to keep permissions)

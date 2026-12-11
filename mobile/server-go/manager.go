@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 var mediaExt = []string{".mp3", ".mp4", ".m4a"}
 
@@ -30,6 +30,7 @@ type Job struct {
 	Name      string  `json:"name"`
 	Height    int     `json:"height"`
 	Subfolder string  `json:"subfolder"`
+	Album     string  `json:"album"`
 	Display   string  `json:"display"`
 	Text      string  `json:"text"`
 	Status    string  `json:"status"`
@@ -40,6 +41,7 @@ type Job struct {
 
 	dest, final    string
 	cancel, remove bool
+	started        float64
 }
 
 type savedJob struct {
@@ -49,6 +51,7 @@ type savedJob struct {
 	Name      string `json:"name"`
 	Height    int    `json:"height"`
 	Subfolder string `json:"subfolder"`
+	Album     string `json:"album"`
 }
 
 type savedState struct {
@@ -58,13 +61,17 @@ type savedState struct {
 	ResumeAt   *float64   `json:"resume_at"`
 	Counter    int        `json:"counter"`
 	Jobs       []savedJob `json:"jobs"`
+	Albums     []string   `json:"albums"`
 }
 
 type config struct {
-	Secret string `json:"secret"`
-	Pin    string `json:"pin"`
-	Lan    bool   `json:"lan"`
-	OutDir string `json:"out_dir,omitempty"`
+	Secret  string `json:"secret"`
+	Pin     string `json:"pin"`
+	Lan     bool   `json:"lan"`
+	OutDir  string `json:"out_dir,omitempty"`
+	License string `json:"license,omitempty"`
+	// LastUpdate is when yt-dlp was last refreshed automatically (RFC 3339).
+	LastUpdate string `json:"last_update,omitempty"`
 }
 
 // Manager owns the queue, the limit/pause rules and the single download worker.
@@ -86,6 +93,9 @@ type Manager struct {
 	cmd        *exec.Cmd
 
 	cfg         config
+	premium     bool
+	licenseID   string
+	albums      []string
 	ytdlpVer    string
 	stop        chan struct{}
 	stopped     bool
@@ -99,7 +109,7 @@ func now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 func newManager(dataDir, outDir, ytdlpFlag, ffmpegFlag, pin string) (*Manager, error) {
 	m := &Manager{dataDir: dataDir, outDir: outDir, toolsDir: filepath.Join(dataDir, "tools"),
 		ytdlpFlag: ytdlpFlag, ffmpegFlag: ffmpegFlag, stop: make(chan struct{}),
-		limit: normalizeLimit(map[string]interface{}{})}
+		limit: normalizeLimit(map[string]interface{}{"count": float64(freePerHour)})} // Premium default: 3 files per hour
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -121,6 +131,7 @@ func newManager(dataDir, outDir, ytdlpFlag, ffmpegFlag, pin string) (*Manager, e
 		return nil, err
 	}
 	m.setup = newToolSetup(m)
+	m.loadLicense()
 	m.loadState()
 	return m, nil
 }
@@ -196,23 +207,28 @@ func (m *Manager) loadState() {
 	m.paused = st.Paused
 	m.resumeAt = st.ResumeAt
 	m.counter = st.Counter
+	for _, a := range st.Albums {
+		if ca := cleanAlbum(a); ca != "" {
+			m.albums = append(m.albums, ca)
+		}
+	}
 	for _, sj := range st.Jobs {
 		u := normalizeURL(sj.URL)
 		if u == "" {
 			continue
 		}
-		m.jobs = append(m.jobs, m.newJobLocked(u, sj.Kind, sj.Name, sj.Height, sj.Subfolder, sj.ID))
+		m.jobs = append(m.jobs, m.newJobLocked(u, sj.Kind, sj.Name, sj.Height, sj.Subfolder, sj.ID, sj.Album))
 	}
 }
 
 func (m *Manager) saveLocked() {
-	st := savedState{Limit: m.limit, StartTimes: m.startTimes, Paused: m.paused, ResumeAt: m.resumeAt, Counter: m.counter, Jobs: []savedJob{}}
+	st := savedState{Limit: m.limit, StartTimes: m.startTimes, Paused: m.paused, ResumeAt: m.resumeAt, Counter: m.counter, Jobs: []savedJob{}, Albums: m.albums}
 	if st.StartTimes == nil {
 		st.StartTimes = []float64{}
 	}
 	for _, j := range m.jobs {
 		if j.Status == "queued" || j.Status == "downloading" {
-			st.Jobs = append(st.Jobs, savedJob{j.ID, j.URL, j.Kind, j.Name, j.Height, j.Subfolder})
+			st.Jobs = append(st.Jobs, savedJob{j.ID, j.URL, j.Kind, j.Name, j.Height, j.Subfolder, j.Album})
 		}
 	}
 	b, _ := json.Marshal(st)
@@ -224,7 +240,7 @@ func (m *Manager) saveLocked() {
 
 // ---- queue operations -----------------------------------------------------------------
 
-func (m *Manager) newJobLocked(url, kind, name string, height int, subfolder string, id int) *Job {
+func (m *Manager) newJobLocked(url, kind, name string, height int, subfolder string, id int, album string) *Job {
 	if kind != "mp4" {
 		kind = "mp3"
 	}
@@ -241,12 +257,16 @@ func (m *Manager) newJobLocked(url, kind, name string, height int, subfolder str
 		}
 	}
 	cn := cleanName(name)
-	return &Job{ID: id, URL: url, Kind: kind, Name: cn, Height: h, Subfolder: cleanSubfolder(subfolder),
+	album = cleanAlbum(album)
+	if album != "" {
+		subfolder = album
+	}
+	return &Job{ID: id, URL: url, Kind: kind, Name: cn, Height: h, Album: album, Subfolder: cleanSubfolder(subfolder),
 		Display: cn, Text: "Queued", Status: "queued", Created: now()}
 }
 
 // add queues every URL once per kind. It returns the new ids and the rejected texts.
-func (m *Manager) add(urls []string, kinds interface{}, name, quality, subfolder string) ([]int, []string, error) {
+func (m *Manager) add(urls []string, kinds interface{}, name, quality, subfolder, album string) ([]int, []string, error) {
 	var good, bad []string
 	for _, raw := range urls {
 		if u := normalizeURL(raw); u != "" {
@@ -274,15 +294,36 @@ func (m *Manager) add(urls []string, kinds interface{}, name, quality, subfolder
 		return nil, nil, fmt.Errorf("A custom name can only be used with one link at a time.")
 	}
 	height := qualities[quality]
+	album = cleanAlbum(album)
+	if album == "" {
+		album = cleanAlbum(subfolder)
+	}
 	ids := []int{}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.checkFreeLocked(len(good) * len(ks)); err != nil {
+		return nil, nil, err
+	}
+	if m.premium {
+		waiting := 0
+		for _, j := range m.jobs {
+			if j.Status == "queued" {
+				waiting++
+			}
+		}
+		if waiting+len(good)*len(ks) > maxQueue {
+			return nil, nil, fmt.Errorf("The queue is full (%d waiting). Let some finish first.", maxQueue)
+		}
+	}
 	for _, u := range good {
 		for _, k := range ks {
-			j := m.newJobLocked(u, k, name, height, subfolder, 0)
+			j := m.newJobLocked(u, k, name, height, "", 0, album)
 			m.jobs = append(m.jobs, j)
 			ids = append(ids, j.ID)
 		}
+	}
+	if len(ids) > 0 && album != "" {
+		m.registerAlbumLocked(album)
 	}
 	m.saveLocked()
 	if bad == nil {
@@ -327,16 +368,20 @@ func (m *Manager) removeIDs(ids []int) {
 	m.saveLocked()
 }
 
-func (m *Manager) retry(ids []int) {
+func (m *Manager) retry(ids []int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, id := range ids {
 		j := m.findLocked(id)
 		if j != nil && j != m.current && (j.Status == "failed" || j.Status == "cancelled") {
+			if err := m.checkFreeLocked(1); err != nil {
+				return err
+			}
 			j.Status, j.Text, j.Percent, j.Error = "queued", "Queued", 0, ""
 		}
 	}
 	m.saveLocked()
+	return nil
 }
 
 func (m *Manager) clearFinished() {
@@ -385,12 +430,15 @@ func (m *Manager) isPaused() bool {
 	return m.paused
 }
 
-func (m *Manager) setLimit(d map[string]interface{}) Limit {
+func (m *Manager) setLimit(d map[string]interface{}) (Limit, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.premium {
+		return m.limit, &TierError{Msg: fmt.Sprintf("Changing the hourly limit is a Premium feature. The Free version allows %d files per hour.", freePerHour)}
+	}
 	m.limit = normalizeLimit(d)
 	m.saveLocked()
-	return m.limit
+	return m.limit, nil
 }
 
 // ---- worker ---------------------------------------------------------------------------
@@ -430,7 +478,7 @@ func (m *Manager) gateLocked(t float64) bool {
 	if m.paused {
 		return false
 	}
-	return nextAllowed(m.startTimes, m.limit, t) == 0
+	return nextAllowed(m.startTimes, m.effectiveLimitLocked(), t) == 0
 }
 
 func (m *Manager) worker() {
@@ -456,6 +504,7 @@ func (m *Manager) worker() {
 					job = queued
 					job.Status, job.Text = "downloading", "Starting..."
 					m.current = job
+					job.started = t
 					m.startTimes = append(m.startTimes, t)
 					cut := t - 90*86400
 					keep := m.startTimes[:0]
@@ -514,6 +563,7 @@ func (m *Manager) download(job *Job) {
 		rd.Close()
 		m.mu.Lock()
 		job.Status, job.Text = "failed", fmt.Sprintf("Failed: could not start yt-dlp (%v)", err)
+		m.refundLocked(job)
 		m.mu.Unlock()
 		return
 	}
@@ -563,6 +613,7 @@ func (m *Manager) download(job *Job) {
 		job.File = m.relativeLocked(final)
 		return
 	}
+	m.refundLocked(job)
 	why := job.Error
 	if why == "" {
 		why = fmt.Sprintf("exit code %d", code)
@@ -595,9 +646,13 @@ type fileInfo struct {
 	Name  string  `json:"name"`
 	Size  int64   `json:"size"`
 	Mtime float64 `json:"mtime"`
+	Album string  `json:"album"`
 }
 
 func (m *Manager) listFiles(limit int) []fileInfo {
+	m.mu.Lock()
+	byFolder := m.folderToAlbumLocked()
+	m.mu.Unlock()
 	out := []fileInfo{}
 	baseDepth := strings.Count(strings.TrimRight(m.outDir, string(filepath.Separator)), string(filepath.Separator))
 	_ = filepath.WalkDir(m.outDir, func(p string, d os.DirEntry, err error) error {
@@ -625,7 +680,14 @@ func (m *Manager) listFiles(limit int) []fileInfo {
 			return nil
 		}
 		rel, _ := filepath.Rel(m.outDir, p)
-		out = append(out, fileInfo{filepath.ToSlash(rel), d.Name(), st.Size(), float64(st.ModTime().UnixNano()) / 1e9})
+		album := ""
+		if i := strings.Index(filepath.ToSlash(rel), "/"); i >= 0 {
+			album = filepath.ToSlash(rel)[:i]
+			if a, ok := byFolder[strings.ToLower(album)]; ok {
+				album = a
+			}
+		}
+		out = append(out, fileInfo{filepath.ToSlash(rel), d.Name(), st.Size(), float64(st.ModTime().UnixNano()) / 1e9, album})
 		return nil
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Mtime > out[j].Mtime })
