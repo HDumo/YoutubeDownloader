@@ -58,6 +58,25 @@ def make(impl):
             self.assertEqual(self.probe(mp3["file"]), {"audio": "mp3"})
             v = self.probe(mp4["file"]); self.assertEqual(v.get("video"), "h264"); self.assertEqual(v.get("audio"), "aac")
 
+        def tag(self, rel, key="album"):
+            p = os.path.join(self.srv.out, *rel.split("/"))
+            return subprocess.run([FP, "-v", "error", "-show_entries", "format_tags=" + key, "-of", "default=nw=1:nk=1", p],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        def test_1b_album_tag_and_folder_for_mp3_and_mp4(self):
+            for album in ("Road Trip", "Road", 'Rock & Roll: "Vol 1" \\1 100%'):
+                st, js = self.srv.add([self.url], ("mp3", "mp4"), name="In Album", album=album)
+                self.assertEqual(st, 200, js)
+                mp3, mp4 = self.wait(js["added"])
+                self.assertEqual((mp3["status"], mp4["status"]), ("done", "done"), (mp3["text"], mp4["text"]))
+                self.assertEqual(mp3["album"], album)
+                self.assertEqual(self.tag(mp3["file"]), album, "MP3 album tag")          # written into the file itself
+                self.assertEqual(self.tag(mp4["file"]), album, "MP4 album tag")
+                self.assertEqual(len(mp3["file"].split("/")), 2)                          # inside the album's folder
+                self.srv.req("POST", "/api/clear", {})
+            names = [a["name"] for a in self.srv.req("GET", "/api/albums")[1]["albums"]]
+            self.assertIn("Road Trip", names); self.assertIn('Rock & Roll: "Vol 1" \\1 100%', names)
+
         def test_2_original_title_naming(self):
             st, js = self.srv.add([self.url], ("mp3",))
             (job,) = self.wait(js["added"])

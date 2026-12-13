@@ -9,8 +9,14 @@ args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("2099.01.01-fake"); sys.exit(0)
 if args[:1] == ["-U"]:
+    if os.environ.get("FAKE_UPDATE_LOG"):
+        with open(os.environ["FAKE_UPDATE_LOG"], "a") as _u:
+            _u.write("updated\n")
     print("yt-dlp is up to date (2099.01.01-fake)"); sys.exit(0)
 
+if os.environ.get("FAKE_ARGS_LOG"):
+    with open(os.environ["FAKE_ARGS_LOG"], "a") as _f:
+        _f.write(__import__("json").dumps(args) + "\n")
 url = args[-1]
 tmpl = args[args.index("-o") + 1]
 is_mp4 = "--merge-output-format" in args

@@ -1,6 +1,12 @@
 # Android
 
-You have three ways to use it. **Option A** is the easiest if you have a Windows PC.
+You have several ways to use it. **Option A** is the easiest if you have a Windows PC.
+
+> **Honest note about "everything included":** the Windows installer and the Mac app contain everything (yt-dlp, ffmpeg, the MP3 converter).
+> The Android app (APK) is only a window: Android does not let a small app carry the downloader programs, so the downloading is done by
+> a server - your PC or Mac (A, D), another computer (C), or **Termux on the phone itself (B)**, whose one-time setup script installs
+> Python, yt-dlp and ffmpeg for you from Termux's own package list (needs internet once; nothing to do by hand). A fully self-contained
+> Android app that needs no server is **not** part of this version.
 
 | | Server (does the downloading) | Files end up | Needs |
 |---|---|---|---|
@@ -11,7 +17,7 @@ You have three ways to use it. **Option A** is the easiest if you have a Windows
 
 ## Install the Android app (APK)
 
-1. On the phone, download **[YouTubeDownloader.apk](https://github.com/HDumo/YoutubeDownloader/raw/main/dist/YouTubeDownloader.apk)**
+1. On the phone, download **[YouTubeDownloader.apk](https://github.com/HDumo/YoutubeDownloader/releases/latest/download/YouTubeDownloader.apk)**
    (or copy it from your PC by USB / cloud drive).
 2. Open the downloaded file. Android asks to allow **"Install unknown apps"** for your browser/Files app - allow it for this one install.
 3. If **Play Protect** warns about an unrecognised app, choose **Install anyway** (the app is signed with a personal key, not published on Google Play).
@@ -43,7 +49,7 @@ You can also skip the APK and open the same address in Chrome, then menu -> **Ad
 
 ## Option C - any other computer as the server
 
-Download **[YouTubeDownloader-PhoneServer.zip](https://github.com/HDumo/YoutubeDownloader/raw/main/dist/YouTubeDownloader-PhoneServer.zip)**,
+Download **[YouTubeDownloader-PhoneServer.zip](https://github.com/HDumo/YoutubeDownloader/releases/latest/download/YouTubeDownloader-PhoneServer.zip)**,
 install Python 3, `yt-dlp` and `ffmpeg` (for example `sudo apt install python3 ffmpeg yt-dlp`), then:
 
 ```
@@ -58,10 +64,11 @@ Install the [Mac app](MACOS.md), then **Settings -> This computer -> Let phones 
 
 ## Using the app
 
-* **Add**: paste links (one per line), tick **MP3** / **MP4** (both = audio and video), optional name and folder.
+* **Add**: paste links (one per line), tick **MP3** / **MP4** (both = audio and video), choose an **Album** (or **+ Create a new album...**), optional name.
+  *Free*: 3 files per hour, one link at a time, no queue. *Premium ($0.99 code, Settings -> Premium)*: queue up to 500 links, 3 files per hour.
 * **Queue**: progress, cancel (x), retry, **Pause / Resume**, **Clear finished**.
-* **Files**: tap **Save** to put a finished file on this phone.
-* **Settings**: *Limit downloads* (max N per A unit + B smaller unit), *Pause for / until*, *Update yt-dlp*, *Change server*.
+* **Files**: grouped by album; tap **Save** to put a finished file on this phone.
+* **Settings**: *Premium* (activation code), *Limit downloads* (Premium; max N per A unit + B smaller unit), *Pause for / until*, *Update yt-dlp*, *Change server*.
 
 ## Troubleshooting
 

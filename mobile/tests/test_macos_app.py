@@ -5,7 +5,7 @@ import importlib.util, io, os, plistlib, shutil, stat, struct, subprocess, sys, 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-ZIP = os.path.join(ROOT, "dist", "YouTubeDownloader-macOS.zip")
+ZIP = os.path.join(ROOT, "release", "YouTubeDownloader-macOS.zip")
 spec = importlib.util.spec_from_file_location("contract_test", os.path.join(HERE, "contract_test.py"))
 CT = importlib.util.module_from_spec(spec); spec.loader.exec_module(CT)
 APP = "YouTubeDownloader-macOS/YouTube Downloader.app/Contents/"
@@ -39,7 +39,7 @@ class Structure(unittest.TestCase):
         self.assertIsNone(self.z.testzip())
         for n in self.z.namelist():
             self.assertFalse(n.startswith("/") or ".." in n.split("/"), n)
-        self.assertLess(os.path.getsize(ZIP), 25 * 1024 * 1024)
+        self.assertLess(os.path.getsize(ZIP), 150 * 1024 * 1024)       # includes yt-dlp + ffmpeg for both Mac types
 
     def test_bundle_layout_and_permissions(self):
         for need in ("Info.plist", "PkgInfo", "MacOS/YouTubeDownloader", "Resources/AppIcon.icns", "Resources/menubar.js",
@@ -70,6 +70,29 @@ class Structure(unittest.TestCase):
             self.assertIn(b"eugeneware/ffmpeg-static", b)      # the verified ffmpeg download source
             self.assertIn(b"yt-dlp_macos", b)
 
+    def test_tools_are_included_so_nothing_is_downloaded(self):
+        base = APP + "Resources/tools/"
+        for n in ("yt-dlp", "ffmpeg-arm64", "ffmpeg-x64", ".bundle"):
+            self.assertIn(base + n, self.z.namelist(), n)
+        for n in ("yt-dlp", "ffmpeg-arm64", "ffmpeg-x64"):
+            self.assertTrue(self.mode(base + n) & 0o100, n + " must be executable")
+        yt = self.z.read(base + "yt-dlp")
+        self.assertEqual(yt[:4], bytes.fromhex("cafebabe"), "yt-dlp_macos is a universal (Intel + Apple Silicon) binary")
+        self.assertGreater(len(yt), 20 * 1024 * 1024)
+        arm = self.z.read(base + "ffmpeg-arm64"); x64 = self.z.read(base + "ffmpeg-x64")
+        cpu, sig, _ = macho_info(arm); self.assertEqual(cpu, 0x0100000C); self.assertTrue(sig, "Apple Silicon ffmpeg must be signed")
+        self.assertEqual(macho_info(x64)[0], 0x01000007)
+        for b in (arm, x64):
+            self.assertIn(b"--enable-libmp3lame", b)                   # can make MP3
+        import hashlib
+        pins = dict(reversed(l.split()) for l in open(os.path.join(ROOT, "bundle", "ffmpeg-b6.0.sha256")).read().splitlines())
+        self.assertEqual(hashlib.sha256(arm).hexdigest(), pins["ffmpeg-darwin-arm64"])
+        self.assertEqual(hashlib.sha256(x64).hexdigest(), pins["ffmpeg-darwin-x64"])
+        self.assertIn(hashlib.sha256(yt).hexdigest()[:12], self.z.read(base + ".bundle").decode())
+        for n in ("THIRD-PARTY-NOTICES.md",):
+            self.assertIn("YouTubeDownloader-macOS/" + n, self.z.namelist())
+        self.assertIn(APP + "Resources/licenses/GPL-3.0.txt", self.z.namelist())
+
     def test_icon(self):
         from PIL import Image
         im = Image.open(io.BytesIO(self.z.read(APP + "Resources/AppIcon.icns")))
@@ -90,7 +113,7 @@ class Structure(unittest.TestCase):
 
     def test_read_me_explains_gatekeeper(self):
         t = self.z.read("YouTubeDownloader-macOS/READ ME FIRST.txt").decode()
-        for word in ("Open Anyway", "xattr -cr", "Privacy & Security", "Applications"):
+        for word in ("Open Anyway", "xattr -cr", "Privacy & Security", "Applications", "nothing else", "Premium", "3 files per hour"):
             self.assertIn(word, t)
 
 
@@ -105,6 +128,11 @@ class LauncherRun(unittest.TestCase):
         for arch, tag in (("arm64", b"A-ARM"), ("amd64", b"B-INTEL")):       # distinguishable copies
             with open(os.path.join(app, "Resources", "bin", "ytdl-server-" + arch), "wb") as f: f.write(linux + tag)
         launcher = os.path.join(app, "MacOS", "YouTubeDownloader"); os.chmod(launcher, 0o755)
+        tools = os.path.join(app, "Resources", "tools")                           # stand-ins for the (huge) real tools
+        shutil.copy(CT.FAKE, os.path.join(tools, "yt-dlp")); os.chmod(os.path.join(tools, "yt-dlp"), 0o755)
+        for name, tag in (("ffmpeg-arm64", "ARM"), ("ffmpeg-x64", "INTEL")):
+            with open(os.path.join(tools, name), "w") as f: f.write("#!/bin/sh\necho 'ffmpeg %s'\n" % tag)
+            os.chmod(os.path.join(tools, name), 0o755)
         home = os.path.join(tmp, "home"); os.makedirs(home)
         stubs = os.path.join(tmp, "stubs"); os.makedirs(stubs)
         opened = os.path.join(tmp, "opened.txt")
@@ -115,10 +143,10 @@ class LauncherRun(unittest.TestCase):
         stub("xattr", 'echo "xattr $@" >> "%s.xattr"' % opened)
         stub("open", 'echo "$@" >> "%s"' % opened)
         stub("xdg-open", 'echo "$@" >> "%s"' % opened)
-        host = CT.FakeToolHost()
+        host = None
         port = CT.free_port()
         env = dict(os.environ, HOME=home, PATH=stubs + ":" + os.environ["PATH"], YTDL_PORT=str(port), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
-                   YTDL_YTDLP_URL=host.url("yt-dlp_fake"), YTDL_FFMPEG_URL=host.url("ffmpeg-fake.gz"), YTDL_NO_SYSTEM_TOOLS="1",
+                   YTDL_YTDLP_URL="http://127.0.0.1:9/never", YTDL_FFMPEG_URL="http://127.0.0.1:9/never", YTDL_NO_SYSTEM_TOOLS="1",
                    YTDL_MAC_FEATURES="1",
                    YTDL_DATA=os.path.join(home, "Library", "Application Support", "YouTube Downloader"))   # = the Mac default
         return dict(tmp=tmp, app=app, launcher=launcher, home=home, opened=opened, host=host, port=port, env=env)
@@ -144,7 +172,7 @@ class LauncherRun(unittest.TestCase):
         try:
             subprocess.run(["pkill", "-f", os.path.join(c["home"], "Library", "Application Support", "YouTube Downloader", "bin", "ytdl-server")], capture_output=True)
         finally:
-            c["host"].close(); shutil.rmtree(c["tmp"], ignore_errors=True)
+            shutil.rmtree(c["tmp"], ignore_errors=True)
 
     def test_launch_background_single_instance_quit(self):
         c = self.prepare(1)
@@ -168,8 +196,16 @@ class LauncherRun(unittest.TestCase):
             with open(os.path.join(data, "config.json")) as f: cfg = json.load(f)
             self.assertEqual(oct(os.stat(os.path.join(data, "config.json")).st_mode & 0o777), "0o600")   # PIN file is private
             srv = CT.Srv("go", tmp=c["tmp"], pin=cfg["pin"], port=c["port"]); srv.pin = cfg["pin"]; srv.login()
-            self.assertTrue(self.wait_for(lambda: srv.state()["setup"]["state"] == "ready", 30))
+            self.assertTrue(self.wait_for(lambda: srv.state()["setup"]["state"] == "ready", 10))            # nothing to download: tools are in the app
             self.assertTrue(os.access(os.path.join(data, "tools", "yt-dlp"), os.X_OK))
+            self.assertTrue(os.access(os.path.join(data, "tools", "ffmpeg"), os.X_OK))
+            with open(os.path.join(data, "tools", "ffmpeg")) as f: self.assertIn("ARM", f.read())           # Apple Silicon ffmpeg was chosen
+            with open(os.path.join(data, "tools", ".bundle")) as f: marker = f.read()
+            with open(os.path.join(c["app"], "Resources", "tools", ".bundle")) as f: self.assertEqual(marker.strip(), f.read().strip())
+            self.assertTrue(self.wait_for(lambda: "fake" in srv.state()["ytdlp"], 10))                      # the copied yt-dlp is the one in use
+            self.assertFalse(srv.state()["license"]["premium"])                                              # a fresh install starts as Free
+            st, js = srv.add(["https://youtu.be/macfree1"], kinds=("mp3",)); self.assertEqual(st, 200, js)       # Free: one file works
+            self.assertEqual(srv.add(["https://youtu.be/macfree2", "https://youtu.be/macfree3"])[0], 402)        # ... but no queue
             self.assertTrue(srv.state()["features"]["autostart"])
             # Start at login points at the stable copy, keeps the menu bar helper
             srv.raw("POST", "/api/autostart", {"enabled": True})
@@ -186,6 +222,26 @@ class LauncherRun(unittest.TestCase):
             # Quit
             self.assertEqual(srv.raw("POST", "/api/quit", {})[0], 200)
             self.assertTrue(self.wait_for(lambda: not self.health(c["port"]), 10))
+        finally:
+            self.finish(c)
+
+    def test_new_app_version_refreshes_the_copied_tools(self):
+        c = self.prepare(1)
+        data = os.path.join(c["home"], "Library", "Application Support", "YouTube Downloader")
+        try:
+            self.assertEqual(self.run_launcher(c).returncode, 0)
+            self.assertTrue(self.wait_for(lambda: self.health(c["port"])))
+            marker = os.path.join(data, "tools", ".bundle")
+            self.assertTrue(self.wait_for(lambda: os.path.exists(marker)))
+            with open(os.path.join(c["app"], "Resources", "tools", ".bundle"), "w") as f: f.write("9.9.9-newer")   # "the app was updated"
+            with open(os.path.join(c["app"], "Resources", "tools", "ffmpeg-arm64"), "w") as f: f.write("#!/bin/sh\necho 'ffmpeg NEW'\n")
+            self.assertEqual(self.run_launcher(c).returncode, 0)
+            with open(marker) as f: self.assertEqual(f.read().strip(), "9.9.9-newer")
+            with open(os.path.join(data, "tools", "ffmpeg")) as f: self.assertIn("NEW", f.read())
+            # same version again: not copied again
+            with open(os.path.join(data, "tools", "ffmpeg"), "w") as f: f.write("#!/bin/sh\necho 'ffmpeg KEEP'\n")
+            self.assertEqual(self.run_launcher(c).returncode, 0); time.sleep(1)
+            with open(os.path.join(data, "tools", "ffmpeg")) as f: self.assertIn("KEEP", f.read())
         finally:
             self.finish(c)
 

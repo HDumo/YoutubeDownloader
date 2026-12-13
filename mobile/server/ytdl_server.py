@@ -30,7 +30,18 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
+
+# ---- Free / Premium --------------------------------------------------------------------------------
+FREE_PER_HOUR = 3                                   # both versions: 3 files per hour by default
+FREE_LIMIT = {"count": FREE_PER_HOUR, "a": 1, "u1": "hours", "b": 0, "u2": ""}
+MAX_QUEUE = 500                                     # Premium: links waiting at once
+# Public key that checks Premium activation codes (the matching private key stays with the seller).
+LICENSE_PUBLIC_KEY_HEX = os.environ.get("YTDL_LICENSE_PUBKEY") or "78d56d3606abaeae798f7f013f54d2743e27665cca3225a1c252d49932c722e1"
+LICENSE_DOMAIN = b"YTDL-LICENSE-V1"
+LICENSE_PREFIX = "YTDP"
+LICENSE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+STORE_URL = os.environ.get("YTDL_STORE_URL") or "https://raw.githubusercontent.com/HDumo/YoutubeDownloader/main/mobile/server/web/store.json"
 
 UNIT_ORDER = ["days", "hours", "minutes", "seconds"]
 UNIT_SECONDS = {"days": 86400, "hours": 3600, "minutes": 60, "seconds": 1}
@@ -39,6 +50,123 @@ MEDIA_EXT = (".mp3", ".mp4", ".m4a")
 MAX_JSON = 64 * 1024
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+
+
+# --------------------------------------------------------------------------- licence codes
+# Ed25519 signature check (RFC 8032 reference algorithm, standard library only).
+_P = 2 ** 255 - 19
+_Q = 2 ** 252 + 27742317777372353535851937790883648493
+
+
+def _inv(x): return pow(x, _P - 2, _P)
+
+
+_D = -121665 * _inv(121666) % _P
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+
+
+def _pt_add(a, b):
+    A, B = (a[1] - a[0]) * (b[1] - b[0]) % _P, (a[1] + a[0]) * (b[1] + b[0]) % _P
+    C, D = 2 * a[3] * b[3] * _D % _P, 2 * a[2] * b[2] % _P
+    E, F, G, H = B - A, D - C, D + C, B + A
+    return (E * F, G * H, F * G, E * H)
+
+
+def _pt_mul(k, pt):
+    r = (0, 1, 1, 0)
+    while k > 0:
+        if k & 1:
+            r = _pt_add(r, pt)
+        pt = _pt_add(pt, pt)
+        k >>= 1
+    return r
+
+
+def _recover_x(y, sign):
+    if y >= _P:
+        return None
+    x2 = (y * y - 1) * _inv(_D * y * y + 1)
+    if x2 == 0:
+        return None if sign else 0
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P != 0:
+        x = x * _SQRT_M1 % _P
+    if (x * x - x2) % _P != 0:
+        return None
+    return _P - x if (x & 1) != sign else x
+
+
+_GY = 4 * _inv(5) % _P
+_GX = _recover_x(_GY, 0)
+_BASE = (_GX, _GY, 1, _GX * _GY % _P)
+
+
+def _decompress(b):
+    if len(b) != 32:
+        return None
+    y = int.from_bytes(b, "little")
+    sign = y >> 255
+    y &= (1 << 255) - 1
+    x = _recover_x(y, sign)
+    return None if x is None else (x, y, 1, x * y % _P)
+
+
+def ed25519_verify(public, msg, sig):
+    if len(public) != 32 or len(sig) != 64:
+        return False
+    A, R = _decompress(public), _decompress(sig[:32])
+    if not A or not R:
+        return False
+    s_ = int.from_bytes(sig[32:], "little")
+    if s_ >= _Q:
+        return False
+    h = int.from_bytes(hashlib.sha512(sig[:32] + public + msg).digest(), "little") % _Q
+    left, right = _pt_mul(s_, _BASE), _pt_add(R, _pt_mul(h, A))
+    return (left[0] * right[2] - right[0] * left[2]) % _P == 0 and (left[1] * right[2] - right[1] * left[2]) % _P == 0
+
+
+def _b32_decode(text, nbytes):
+    bits = ""
+    for ch in text:
+        i = LICENSE_ALPHABET.find(ch)
+        if i < 0:
+            return None
+        bits += "{:05b}".format(i)
+    if len(bits) < nbytes * 8 or set(bits[nbytes * 8:]) - {"0"}:
+        return None
+    return bytes(int(bits[i:i + 8], 2) for i in range(0, nbytes * 8, 8))
+
+
+def check_license_code(code, public_hex=None):
+    """(plan, id_hex) for a valid Premium activation code, otherwise None."""
+    try:
+        public = bytes.fromhex(public_hex or LICENSE_PUBLIC_KEY_HEX)
+    except ValueError:
+        return None
+    t = "".join(ch for ch in str(code or "").upper() if ch.isalnum())
+    if len(t) == 116 + len(LICENSE_PREFIX) and t.startswith(LICENSE_PREFIX):
+        t = t[len(LICENSE_PREFIX):]
+    raw = _b32_decode(t, 72) if len(t) == 116 else None
+    if raw is None:
+        return None
+    payload, sig = raw[:8], raw[8:]
+    if payload[0] != 1 or payload[1] != 1 or not ed25519_verify(public, LICENSE_DOMAIN + payload, sig):
+        return None
+    return payload[1], payload[2:].hex()
+
+
+def normalize_license_code(code):
+    t = "".join(ch for ch in str(code or "").upper() if ch.isalnum())
+    if t.startswith(LICENSE_PREFIX) and len(t) == 116 + len(LICENSE_PREFIX):
+        t = t[len(LICENSE_PREFIX):]
+    return LICENSE_PREFIX + "-" + "-".join(t[i:i + 6] for i in range(0, len(t), 6))
+
+
+class TierError(Exception):
+    """The Free version cannot do this; the app offers Premium."""
+    def __init__(self, message, next_at=None):
+        Exception.__init__(self, message)
+        self.next_at = next_at
 
 
 # --------------------------------------------------------------------------- helpers
@@ -57,6 +185,12 @@ def clean_subfolder(name):
     if n in ("", ".", ".."):
         return ""
     return n[:80]
+
+
+def clean_album(name):
+    """Album name as shown and written into the file's album tag (a folder with the same name is used)."""
+    n = re.sub(r"[\x00-\x1f]", "", (name or "")).strip()
+    return n[:100]
 
 
 def normalize_url(text):
@@ -133,6 +267,10 @@ def build_args(job, out_dir, ffmpeg_dir=None):
     else:
         args += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
     args += ["--no-playlist", "--newline", "--windows-filenames", "--embed-metadata"]
+    if job.get("album"):
+        # write the album tag: copy any always-present field into meta_album, then replace its text with the album name
+        args += ["--parse-metadata", "%(id)s:%(meta_album)s",
+                 "--replace-in-metadata", "meta_album", ".+", job["album"].replace("\\", "\\\\")]
     if ffmpeg_dir:
         args += ["--ffmpeg-location", ffmpeg_dir]
     args += ["-o", os.path.join(folder, leaf), job["url"]]
@@ -261,15 +399,19 @@ def default_data_dir():
 class Manager:
     """The queue, the limit/pause rules and the single download worker."""
 
-    def __init__(self, data_dir, out_dir, ytdlp_cmd, ffmpeg_dir=None, pin=None):
+    def __init__(self, data_dir, out_dir, ytdlp_cmd, ffmpeg_dir=None, pin=None, auto_update=False):
         self.data_dir = data_dir
         self.out_dir = os.path.abspath(out_dir)
         self.ytdlp = ytdlp_cmd
+        self.auto_update = auto_update
         self.ffmpeg_dir = ffmpeg_dir
         self.lock = threading.RLock()
         self.jobs = []
         self.counter = 0
-        self.limit = normalize_limit({})
+        self.limit = normalize_limit({"count": FREE_PER_HOUR})     # Premium default: 3 files per hour
+        self.albums = []
+        self.license = {"premium": False, "id": None}
+        self._store_cache = None
         self.start_times = []
         self.paused = False
         self.resume_at = None
@@ -280,6 +422,7 @@ class Manager:
         os.makedirs(self.data_dir, exist_ok=True)
         os.makedirs(self.out_dir, exist_ok=True)
         self.cfg = self._load_config(pin)
+        self._load_license()
         self._load_state()
         self.thread = threading.Thread(target=self._worker, name="worker", daemon=True)
 
@@ -340,41 +483,131 @@ class Manager:
         ra = st.get("resume_at")
         self.resume_at = float(ra) if isinstance(ra, (int, float)) else None
         self.counter = int(st.get("counter", 0))
+        self.albums = [clean_album(a) for a in st.get("albums", []) if clean_album(a)]
         for j in st.get("jobs", []):
             url = normalize_url(j.get("url"))
             if not url:
                 continue
             self.jobs.append(self._new_job(url, j.get("kind", "mp3"), j.get("name", ""),
                                            j.get("height", 0), j.get("subfolder", ""),
-                                           job_id=j.get("id")))
+                                           job_id=j.get("id"), album=j.get("album", "")))
 
     def save(self):
         with self.lock:
             keep = [{"id": j["id"], "url": j["url"], "kind": j["kind"], "name": j["name"],
-                     "height": j["height"], "subfolder": j["subfolder"]}
+                     "height": j["height"], "subfolder": j["subfolder"], "album": j["album"]}
                     for j in self.jobs if j["status"] in ("queued", "downloading")]
             st = {"limit": self.limit, "start_times": self.start_times, "paused": self.paused,
-                  "resume_at": self.resume_at, "counter": self.counter, "jobs": keep}
+                  "resume_at": self.resume_at, "counter": self.counter, "jobs": keep, "albums": self.albums}
             try:
                 self._write_json(self._state_path(), st)
             except OSError:
                 pass
 
+    # ---- licence (Free / Premium) -------------------------------------------------------
+    def _load_license(self):
+        r = check_license_code(self.cfg.get("license"))
+        self.license = {"premium": bool(r), "id": r[1] if r else None}
+
+    def is_premium(self):
+        return self.license["premium"]
+
+    def activate(self, code):
+        r = check_license_code(code)
+        if not r:
+            raise ValueError("That code is not valid. Check it and try again (paste the whole code).")
+        with self.lock:
+            self.cfg["license"] = normalize_license_code(code)
+            self._write_json(os.path.join(self.data_dir, "config.json"), self.cfg)
+            self.license = {"premium": True, "id": r[1]}
+
+    def deactivate(self):
+        with self.lock:
+            self.cfg.pop("license", None)
+            self._write_json(os.path.join(self.data_dir, "config.json"), self.cfg)
+            self.license = {"premium": False, "id": None}
+
+    def effective_limit(self):
+        return self.limit if self.is_premium() else FREE_LIMIT
+
+    def _check_free(self, new_files):
+        """Free version: no queue and 3 files per hour. Called with the lock held."""
+        if self.is_premium():
+            return
+        if new_files > 1:
+            raise TierError("The Free version downloads one file at a time. Pick MP3 or MP4 (not both) and paste one link - "
+                            "or get Premium to queue as many as you like.")
+        if any(j["status"] in ("queued", "downloading") for j in self.jobs):
+            raise TierError("The Free version has no queue: wait for the current download to finish, or get Premium to queue links.")
+        nxt = next_allowed(self.start_times, FREE_LIMIT, time.time())
+        if nxt:
+            raise TierError("The Free version allows %d files per hour and that is used up. Get Premium to queue links "
+                            "that then download automatically." % FREE_PER_HOUR, next_at=nxt)
+
+    def _refund(self, job):
+        """A download that failed does not count against the hourly limit."""
+        t = job.get("_started")
+        if t in self.start_times:
+            self.start_times.remove(t)
+
+    # ---- albums -------------------------------------------------------------------------
+    def _register_album(self, name):
+        if name and name.lower() not in [a.lower() for a in self.albums]:
+            self.albums.append(name)
+
+    def _folder_to_album(self):
+        return {(clean_subfolder(a) or a).lower(): a for a in self.albums}
+
+    def album_names(self):
+        names = list(self.albums)
+        seen = {a.lower() for a in names} | set(self._folder_to_album())
+        try:
+            for e in os.scandir(self.out_dir):
+                if e.is_dir() and not e.name.startswith(".") and e.name.lower() not in seen:
+                    names.append(e.name); seen.add(e.name.lower())
+        except OSError:
+            pass
+        return sorted(names, key=lambda a: a.lower())
+
+    def list_albums(self):
+        out = []
+        for name in self.album_names():
+            folder = os.path.join(self.out_dir, clean_subfolder(name) or name)
+            count = 0
+            try:
+                count = sum(1 for f in os.listdir(folder) if f.lower().endswith(MEDIA_EXT))
+            except OSError:
+                pass
+            out.append({"name": name, "count": count})
+        return out
+
+    def create_album(self, name):
+        a = clean_album(name)
+        folder = clean_subfolder(a)
+        if not a or not folder:
+            raise ValueError("Type a name for the album.")
+        with self.lock:
+            os.makedirs(os.path.join(self.out_dir, folder), exist_ok=True)
+            self._register_album(a)
+            self.save()
+        return a
+
     # ---- queue operations --------------------------------------------------------------
-    def _new_job(self, url, kind, name, height, subfolder, job_id=None):
+    def _new_job(self, url, kind, name, height, subfolder, job_id=None, album=""):
         kind = "mp4" if kind == "mp4" else "mp3"
         if job_id is None:
             self.counter += 1
             job_id = self.counter
         else:
             self.counter = max(self.counter, int(job_id))
+        album = clean_album(album)
         return {"id": int(job_id), "url": url, "kind": kind, "name": clean_name(name),
-                "height": height if height in QUALITIES.values() else 0,
-                "subfolder": clean_subfolder(subfolder), "display": clean_name(name) or "",
+                "height": height if height in QUALITIES.values() else 0, "album": album,
+                "subfolder": clean_subfolder(album or subfolder), "display": clean_name(name) or "",
                 "text": "Queued", "status": "queued", "percent": 0.0, "error": "",
                 "file": "", "created": time.time()}
 
-    def add(self, urls, kinds, name="", quality="best", subfolder=""):
+    def add(self, urls, kinds, name="", quality="best", subfolder="", album=""):
         """Queue every URL once per kind. Returns (added_ids, rejected_texts)."""
         good, bad = [], []
         for raw in urls:
@@ -387,13 +620,19 @@ class Manager:
         if name and len(good) > 1:
             raise ValueError("A custom name can only be used with one link at a time.")
         height = QUALITIES.get(quality, 0)
+        album = clean_album(album or subfolder)
         ids = []
         with self.lock:
+            self._check_free(len(good) * len(kinds))
+            if self.is_premium() and sum(1 for j in self.jobs if j["status"] == "queued") + len(good) * len(kinds) > MAX_QUEUE:
+                raise ValueError("The queue is full (%d waiting). Let some finish first." % MAX_QUEUE)
             for u in good:
                 for k in kinds:
-                    job = self._new_job(u, k, name, height, subfolder)
+                    job = self._new_job(u, k, name, height, "", album=album)
                     self.jobs.append(job)
                     ids.append(job["id"])
+            if ids and album:
+                self._register_album(album)
             self.save()
         return ids, bad
 
@@ -415,6 +654,7 @@ class Manager:
             for jid in ids:
                 job = self._find(jid)
                 if job and job is not self.current and job["status"] in ("failed", "cancelled"):
+                    self._check_free(1)
                     job.update(status="queued", text="Queued", percent=0.0, error="")
             self.save()
 
@@ -454,6 +694,8 @@ class Manager:
             self.save()
 
     def set_limit(self, d):
+        if not self.is_premium():
+            raise TierError("Changing the hourly limit is a Premium feature. The Free version allows %d files per hour." % FREE_PER_HOUR)
         with self.lock:
             self.limit = normalize_limit(d)
             self.save()
@@ -463,6 +705,21 @@ class Manager:
     def start(self):
         self.thread.start()
         threading.Thread(target=self._probe_version, daemon=True).start()
+        if self.auto_update and not os.environ.get("YTDL_NO_AUTOUPDATE"):
+            threading.Thread(target=self._auto_update, daemon=True).start()
+
+    def _auto_update(self):
+        """Keep the bundled yt-dlp fresh (YouTube changes often): about once a week, in the background."""
+        try:
+            last = float(self.cfg.get("last_update") or 0)
+        except (TypeError, ValueError):
+            last = 0
+        if time.time() - last < 7 * 86400:
+            return
+        self.update_ytdlp()
+        with self.lock:
+            self.cfg["last_update"] = time.time()
+            self._write_json(os.path.join(self.data_dir, "config.json"), self.cfg)
 
     def shutdown(self):
         self.stop.set()
@@ -486,7 +743,7 @@ class Manager:
             self.save()
         if self.paused:
             return False, "paused"
-        nxt = next_allowed(self.start_times, self.limit, now)
+        nxt = next_allowed(self.start_times, self.effective_limit(), now)
         if nxt:
             return False, "limit"
         return True, ""
@@ -503,7 +760,8 @@ class Manager:
                         job["status"] = "downloading"
                         job["text"] = "Starting..."
                         self.current = job
-                        self.start_times.append(time.time())
+                        job["_started"] = time.time()
+                        self.start_times.append(job["_started"])
                         self.start_times = [t for t in self.start_times if t > time.time() - 90 * 86400]
                         self.save()
                 else:
@@ -538,6 +796,8 @@ class Manager:
         except OSError as exc:
             job["status"] = "failed"
             job["text"] = "Failed: could not start yt-dlp (%s)" % exc
+            with self.lock:
+                self._refund(job)
             return
         with self.lock:
             self.proc = proc
@@ -565,6 +825,7 @@ class Manager:
                 final = job.get("_final") or (job.get("_dest") if str(job.get("_dest", "")).lower().endswith(MEDIA_EXT) else "")
                 job["file"] = self._relative(final)
             else:
+                self._refund(job)
                 why = job.get("error") or "exit code %d" % code
                 job["status"] = "failed"
                 job["text"] = "Failed: " + (why[:90] + "..." if len(why) > 90 else why)
@@ -584,7 +845,10 @@ class Manager:
     def snapshot(self):
         now = time.time()
         with self.lock:
-            nxt = next_allowed(self.start_times, self.limit, now)
+            eff = self.effective_limit()
+            nxt = next_allowed(self.start_times, eff, now)
+            window = span_seconds(eff["a"], eff["u1"], eff["b"], eff["u2"])
+            used = sum(1 for t in self.start_times if t > now - window) if window else 0
             jobs = [{k: v for k, v in j.items() if not k.startswith("_")} for j in self.jobs]
             waiting = sum(1 for j in self.jobs if j["status"] == "queued")
             return {
@@ -596,6 +860,11 @@ class Manager:
                 "resume_at": self.resume_at,
                 "limit": dict(self.limit),
                 "limit_next": nxt,
+                "impl": "python",
+                "license": dict(self.license),
+                "free_per_hour": FREE_PER_HOUR,
+                "quota": {"count": eff["count"], "window": window, "used": used, "next_at": nxt},
+                "albums": self.album_names(),
                 "out_dir": self.out_dir,
                 "ytdlp": self.ytdlp_version,
                 "busy": self.current["id"] if self.current else None,
@@ -615,8 +884,10 @@ class Manager:
                     st = os.stat(full)
                 except OSError:
                     continue
-                out.append({"path": os.path.relpath(full, self.out_dir).replace(os.sep, "/"),
-                            "name": fn, "size": st.st_size, "mtime": st.st_mtime})
+                rel = os.path.relpath(full, self.out_dir).replace(os.sep, "/")
+                folder = rel.split("/")[0] if "/" in rel else ""
+                out.append({"path": rel, "name": fn, "size": st.st_size, "mtime": st.st_mtime,
+                            "album": self._folder_to_album().get(folder.lower(), folder)})
         out.sort(key=lambda f: f["mtime"], reverse=True)
         return out[:limit]
 
@@ -633,6 +904,39 @@ class Manager:
         except ValueError:
             return None
         return full if os.path.isfile(full) else None
+
+    def store_info(self):
+        """Price and buy link. Local file first; a newer copy from the project page is fetched in the background."""
+        now = time.time()
+        if self._store_cache is None:
+            self._store_cache = [0, self._local_store()]
+        if now - self._store_cache[0] > 3600:
+            self._store_cache[0] = now
+            threading.Thread(target=self._refresh_store, daemon=True).start()
+        return self._store_cache[1]
+
+    @staticmethod
+    def _sanitize_store(d):
+        def t(k, n): return str(d.get(k) or "")[:n] if isinstance(d, dict) else ""
+        url = t("url", 500)
+        return {"name": t("name", 80) or "YouTube Downloader Premium", "price": t("price", 20) or "$0.99",
+                "url": url if url.startswith("https://") else "", "message": t("message", 300)}
+
+    def _local_store(self):
+        try:
+            with open(os.path.join(WEB_DIR, "store.json"), "r", encoding="utf-8") as f:
+                return self._sanitize_store(json.load(f))
+        except (OSError, ValueError):
+            return self._sanitize_store({})
+
+    def _refresh_store(self):
+        try:
+            import urllib.request
+            with urllib.request.urlopen(STORE_URL, timeout=4) as r:
+                data = json.loads(r.read(20000).decode("utf-8"))
+            self._store_cache[1] = self._sanitize_store(data)
+        except Exception:
+            pass
 
     def update_ytdlp(self):
         try:
@@ -774,6 +1078,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, self.mgr.snapshot())
         if path == "/api/files":
             return self._send(200, {"files": self.mgr.list_files()})
+        if path == "/api/albums":
+            return self._send(200, {"albums": self.mgr.list_albums()})
+        if path == "/api/store":
+            return self._send(200, self.mgr.store_info())
         if path.startswith("/files/"):
             return self._serve_file(urllib.parse.unquote(path[len("/files/"):]))
         return self._json_error(404, "Not found.")
@@ -845,7 +1153,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._json_error(400, "urls must be a list.")
                 urls = [str(u) for u in urls if str(u).strip()][:200]
                 ids, bad = m.add(urls, data["kinds"] if "kinds" in data else ["mp3"], str(data.get("name") or ""),
-                                 str(data.get("quality") or "best"), str(data.get("subfolder") or ""))
+                                 str(data.get("quality") or "best"), str(data.get("subfolder") or ""), str(data.get("album") or ""))
                 if not ids:
                     return self._json_error(400, "No valid links found." + (" Skipped: " + ", ".join(bad[:3]) if bad else ""))
                 return self._send(200, {"added": ids, "skipped": bad})
@@ -877,8 +1185,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, m.snapshot())
             if path == "/api/limit":
                 return self._send(200, {"limit": m.set_limit(data)})
+            if path == "/api/activate":
+                m.activate(str(data.get("code") or ""))
+                return self._send(200, m.snapshot())
+            if path == "/api/deactivate":
+                m.deactivate()
+                return self._send(200, m.snapshot())
+            if path == "/api/albums":
+                name = m.create_album(str(data.get("name") or ""))
+                return self._send(200, {"album": name, "albums": m.list_albums()})
             if path == "/api/update-ytdlp":
                 return self._send(200, {"output": m.update_ytdlp(), "version": m.ytdlp_version})
+        except TierError as exc:
+            return self._send(402, {"error": str(exc), "upgrade": True, "next_at": exc.next_at})
         except (ValueError, TypeError) as exc:
             return self._json_error(400, str(exc))
         return self._json_error(404, "Not found.")
@@ -945,7 +1264,8 @@ def main(argv=None):
     ap.add_argument("--pin", default=os.environ.get("YTDL_PIN"), help="set the PIN (default: random 6 digits, kept between runs)")
     args = ap.parse_args(argv)
 
-    mgr = Manager(args.data, args.out, find_ytdlp(args.ytdlp), args.ffmpeg, args.pin)
+    # An explicit --yt-dlp is a copy we manage (the bundled one), so it is kept up to date; a system install is left alone.
+    mgr = Manager(args.data, args.out, find_ytdlp(args.ytdlp), args.ffmpeg, args.pin, auto_update=bool(args.ytdlp))
     try:
         httpd = make_server(mgr, args.bind, args.port)
     except OSError as exc:

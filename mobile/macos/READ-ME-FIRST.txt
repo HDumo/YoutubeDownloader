@@ -16,8 +16,13 @@ YouTube Downloader for Mac
    Or, in Terminal (works on every version):
      xattr -cr "/Applications/YouTube Downloader.app"
 
-3. The first start downloads two free helpers (yt-dlp and ffmpeg, about 100 MB). A banner shows the progress.
-   Then your browser opens the app. A download-arrow icon appears in the menu bar (top right).
+3. Everything needed to download YouTube videos and convert them to MP3 is already inside the app - nothing else
+   to download or install. Your browser opens the app. A download-arrow icon appears in the menu bar (top right).
+
+Free and Premium
+  The app is free. The Free version does one file at a time, 3 files per hour. Premium (a small one-time price) lets you
+  queue as many links as you like; they then download automatically, 3 files per hour. After you pay you get an activation
+  code - paste it in Settings > Premium.
 
 Using it
   - Paste YouTube links, tick MP3 and/or MP4, click "Add to queue".

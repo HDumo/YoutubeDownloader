@@ -52,26 +52,43 @@ type Features struct {
 
 // State is the JSON the web app polls.
 type State struct {
-	Version   string     `json:"version"`
-	Impl      string     `json:"impl"`
-	Platform  string     `json:"platform"`
-	Now       float64    `json:"now"`
-	Jobs      []Job      `json:"jobs"`
-	Waiting   int        `json:"waiting"`
-	Paused    bool       `json:"paused"`
-	ResumeAt  *float64   `json:"resume_at"`
-	Limit     Limit      `json:"limit"`
-	LimitNext *float64   `json:"limit_next"`
-	OutDir    string     `json:"out_dir"`
-	Ytdlp     string     `json:"ytdlp"`
-	Busy      *int       `json:"busy"`
-	Features  Features   `json:"features"`
-	IsLocal   bool       `json:"is_local"`
-	Pin       string     `json:"pin,omitempty"`
-	Lan       bool       `json:"lan"`
-	LanURLs   []string   `json:"lan_urls"`
-	Autostart bool       `json:"autostart"`
-	Setup     SetupState `json:"setup"`
+	Version   string      `json:"version"`
+	Impl      string      `json:"impl"`
+	Platform  string      `json:"platform"`
+	Now       float64     `json:"now"`
+	Jobs      []Job       `json:"jobs"`
+	Waiting   int         `json:"waiting"`
+	Paused    bool        `json:"paused"`
+	ResumeAt  *float64    `json:"resume_at"`
+	Limit     Limit       `json:"limit"`
+	LimitNext *float64    `json:"limit_next"`
+	OutDir    string      `json:"out_dir"`
+	Ytdlp     string      `json:"ytdlp"`
+	Busy      *int        `json:"busy"`
+	Features  Features    `json:"features"`
+	IsLocal   bool        `json:"is_local"`
+	Pin       string      `json:"pin,omitempty"`
+	Lan       bool        `json:"lan"`
+	LanURLs   []string    `json:"lan_urls"`
+	Autostart bool        `json:"autostart"`
+	Setup     SetupState  `json:"setup"`
+	License   LicenseInfo `json:"license"`
+	FreePerHr int         `json:"free_per_hour"`
+	Quota     Quota       `json:"quota"`
+	Albums    []string    `json:"albums"`
+}
+
+// LicenseInfo / Quota tell the web app which version is active and how much of the hourly allowance is used.
+type LicenseInfo struct {
+	Premium bool    `json:"premium"`
+	ID      *string `json:"id"`
+}
+
+type Quota struct {
+	Count  int      `json:"count"`
+	Window int      `json:"window"`
+	Used   int      `json:"used"`
+	NextAt *float64 `json:"next_at"`
 }
 
 type failInfo struct {
@@ -214,6 +231,16 @@ func jsonError(w http.ResponseWriter, code int, msg string) {
 	sendJSON(w, code, map[string]string{"error": msg})
 }
 
+// tierOrBad answers 402 (with a hint to offer Premium) for Free-version limits, 400 for everything else.
+func tierOrBad(w http.ResponseWriter, err error) {
+	var te *TierError
+	if errors.As(err, &te) {
+		sendJSON(w, 402, map[string]interface{}{"error": te.Msg, "upgrade": true, "next_at": te.NextAt})
+		return
+	}
+	jsonError(w, 400, err.Error())
+}
+
 func safeEq(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
 func (s *Server) authed(r *http.Request) bool {
@@ -275,9 +302,17 @@ func (s *Server) state(r *http.Request) State {
 			waiting++
 		}
 	}
+	eff := m.effectiveLimitLocked()
 	var next *float64
-	if n := nextAllowed(m.startTimes, m.limit, now); n != 0 {
+	if n := nextAllowed(m.startTimes, eff, now); n != 0 {
 		next = &n
+	}
+	window := spanSeconds(eff.A, eff.U1, eff.B, eff.U2)
+	used := 0
+	for _, t := range m.startTimes {
+		if window > 0 && t > now-float64(window) {
+			used++
+		}
 	}
 	var busy *int
 	if m.current != nil {
@@ -288,6 +323,14 @@ func (s *Server) state(r *http.Request) State {
 		Paused: m.paused, ResumeAt: m.resumeAt, Limit: m.limit, LimitNext: next, OutDir: m.outDir,
 		Ytdlp: m.ytdlpVer, Busy: busy, Lan: m.cfg.Lan, LanURLs: []string{}}
 	pin := m.cfg.Pin
+	st.FreePerHr = freePerHour
+	st.Quota = Quota{Count: eff.Count, Window: window, Used: used, NextAt: next}
+	st.License = LicenseInfo{Premium: m.premium}
+	if m.premium {
+		id := m.licenseID
+		st.License.ID = &id
+	}
+	st.Albums = m.albumNamesLocked()
 	m.mu.Unlock()
 	st.IsLocal = isLoopback(r)
 	st.Features = Features{Autostart: s.macMode, Quit: true, Lan: true, Folder: true, Chooser: runtime.GOOS == "darwin", Setup: true}
@@ -351,6 +394,10 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, p string) {
 		sendJSON(w, 200, s.state(r))
 	case p == "/api/files":
 		sendJSON(w, 200, map[string]interface{}{"files": s.m.listFiles(300)})
+	case p == "/api/albums":
+		sendJSON(w, 200, map[string]interface{}{"albums": s.m.listAlbums()})
+	case p == "/api/store":
+		sendJSON(w, 200, getStore())
 	case strings.HasPrefix(p, "/files/"):
 		s.serveFile(w, r, strings.TrimPrefix(p, "/files/"))
 	default:
@@ -537,9 +584,9 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, p string) {
 		if quality == "" {
 			quality = "best"
 		}
-		ids, bad, err := m.add(urls, kinds, str(data["name"]), quality, str(data["subfolder"]))
+		ids, bad, err := m.add(urls, kinds, str(data["name"]), quality, str(data["subfolder"]), str(data["album"]))
 		if err != nil {
-			jsonError(w, 400, err.Error())
+			tierOrBad(w, err)
 			return
 		}
 		if len(ids) == 0 {
@@ -562,8 +609,9 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, p string) {
 		}
 		if p == "/api/remove" {
 			m.removeIDs(ids)
-		} else {
-			m.retry(ids)
+		} else if err := m.retry(ids); err != nil {
+			tierOrBad(w, err)
+			return
 		}
 		sendJSON(w, 200, map[string]bool{"ok": true})
 	case "/api/clear":
@@ -603,7 +651,28 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, p string) {
 		}
 		sendJSON(w, 200, s.state(r))
 	case "/api/limit":
-		sendJSON(w, 200, map[string]interface{}{"limit": m.setLimit(data)})
+		l, err := m.setLimit(data)
+		if err != nil {
+			tierOrBad(w, err)
+			return
+		}
+		sendJSON(w, 200, map[string]interface{}{"limit": l})
+	case "/api/activate":
+		if err := m.activate(str(data["code"])); err != nil {
+			jsonError(w, 400, err.Error())
+			return
+		}
+		sendJSON(w, 200, s.state(r))
+	case "/api/deactivate":
+		_ = m.deactivate()
+		sendJSON(w, 200, s.state(r))
+	case "/api/albums":
+		name, err := m.createAlbum(str(data["name"]))
+		if err != nil {
+			jsonError(w, 400, err.Error())
+			return
+		}
+		sendJSON(w, 200, map[string]interface{}{"album": name, "albums": m.listAlbums()})
 	case "/api/update-ytdlp":
 		out, ver := m.updateYtdlp()
 		sendJSON(w, 200, map[string]string{"output": out, "version": ver})

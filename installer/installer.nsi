@@ -1,15 +1,15 @@
 ; YouTube Downloader - Windows installer (NSIS 3, builds on Linux or Windows)
-;   makensis installer/installer.nsi        ->  dist/YouTubeDownloader-Setup.exe
+;   sh installer/build.sh        ->  release/YouTubeDownloader-Setup.exe   (bundles yt-dlp + ffmpeg)
 Unicode True
 !define APPNAME   "YouTube Downloader"
 !define APPKEY    "YouTubeDownloader"
-!define VERSION   "2.0.0"
+!define VERSION   "3.0.0"
 !define PUBLISHER "HDumo"
 !define PSEXE     "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
 !define PSARGS    '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File "$INSTDIR\YouTubeMP3.ps1"'
 
 Name "${APPNAME}"
-OutFile "..\dist\YouTubeDownloader-Setup.exe"
+OutFile "..\release\YouTubeDownloader-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\${APPKEY}"
 InstallDirRegKey HKCU "Software\${APPKEY}" "InstallDir"
 RequestExecutionLevel user            ; no administrator rights needed
@@ -35,7 +35,7 @@ VIAddVersionKey "LegalCopyright"  "Free to use"
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "wizard-side.bmp"
 
 !define MUI_WELCOMEPAGE_TITLE "Welcome to ${APPNAME}"
-!define MUI_WELCOMEPAGE_TEXT "This installs ${APPNAME} for your Windows account.$\r$\n$\r$\nPaste YouTube links, pick MP3 and/or MP4, and let the queue do the work - even in the background. Includes phone and tablet access for Android and iPhone.$\r$\n$\r$\nNo administrator rights are needed. The first time you start it, it downloads two free helper programs (yt-dlp and ffmpeg, about 150 MB)."
+!define MUI_WELCOMEPAGE_TEXT "This installs ${APPNAME} for your Windows account.$\r$\n$\r$\nPaste YouTube links, pick MP3 and/or MP4, and let the queue do the work - even in the background. Includes phone and tablet access for Android and iPhone.$\r$\n$\r$\nFree to download, and everything needed to download YouTube videos and convert them to MP3 is included - no extra downloads, no administrator rights. The Free version does one file at a time, 3 per hour; Premium (a small one-time price) adds a queue."
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !define MUI_FINISHPAGE_TITLE "${APPNAME} is installed"
 !define MUI_FINISHPAGE_RUN
@@ -72,6 +72,18 @@ Section "${APPNAME} (required)" SecMain
   File "..\stop-app.ps1"
   File "..\assets\app.ico"
   File "..\README.md"
+  File "..\THIRD-PARTY-NOTICES.md"
+  SetOutPath "$INSTDIR\licenses"
+  File "..\licenses\GPL-3.0.txt"
+  File "..\licenses\yt-dlp-UNLICENSE.txt"
+  ; The programs that do the downloading and converting are INCLUDED - nothing is fetched later.
+  ; (ifnewer: an updated yt-dlp that the app fetched on its own is not replaced by the one inside the installer.)
+  SetOutPath "$INSTDIR\tools"
+  SetOverwrite ifnewer
+  File "..\bundle\cache\yt-dlp.exe"
+  File /oname=ffmpeg.exe "..\bundle\cache\ffmpeg-win32-x64"
+  SetOverwrite on
+  SetOutPath "$INSTDIR"
   ; settings.json, queue.json and the tools folder are left alone, so updating keeps your queue.
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -93,10 +105,10 @@ Section "Phone and tablet access (Android / iPhone)" SecPhone
   SetOutPath "$INSTDIR"
   File "..\PhoneServer.ps1"
   File "..\Start Phone Server.bat"
-  SetOutPath "$INSTDIR\mobile\server"
-  File "..\mobile\server\ytdl_server.py"
+  SetOutPath "$INSTDIR\tools"
+  File /oname=ytdl-server.exe "..\mobile\server-go\build\ytdl-server-windows-amd64.exe"
   SetOutPath "$INSTDIR\mobile\server\web"
-  File "..\mobile\server\web\*.*"
+  File "..\mobile\server\web\store.json"
   SetOutPath "$INSTDIR"
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortCut "$SMPROGRAMS\${APPNAME}\${APPNAME} - Phone Server.lnk" "${PSEXE}" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\PhoneServer.ps1"' "$INSTDIR\app.ico" 0 SW_SHOWNORMAL "" "Use this PC as the server for your Android phone or iPhone"

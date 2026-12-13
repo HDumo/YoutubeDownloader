@@ -32,6 +32,17 @@
 
 <main id="app" hidden>
   <section data-tab="add" class="card-stack">
+    <div id="freeBar" class="notice" hidden>
+      <div id="freeText"></div>
+      <button id="freeUpgrade" class="btn small">Get Premium to queue links</button>
+    </div>
+    <div id="upgradeBox" class="notice warn" role="alert" hidden>
+      <div id="upgradeText"></div>
+      <div class="row gap wrap">
+        <button id="upgradeBuy" class="btn primary small">Get Premium</button>
+        <button id="upgradeEnter" class="btn small">I have a code</button>
+      </div>
+    </div>
     <div class="card">
       <label for="urls">Paste YouTube link(s) - one per line</label>
       <textarea id="urls" rows="4" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="https://youtu.be/..."></textarea>
@@ -48,8 +59,10 @@
 
       <label for="name">Save as <span class="muted">(optional - empty keeps the original title)</span></label>
       <input id="name" type="text" autocomplete="off" placeholder="My song">
-      <label for="subfolder">Save in folder <span class="muted">(optional)</span></label>
-      <input id="subfolder" type="text" autocomplete="off" placeholder="Road trip">
+      <label for="album">Album <span class="muted">(optional)</span></label>
+      <select id="album"><option value="">No album</option></select>
+      <input id="newAlbum" type="text" autocomplete="off" placeholder="Name of the new album" hidden>
+      <p class="hint">The file goes into that album's folder and its album tag is set right after it downloads.</p>
       <p class="hint">Files are saved on <b id="outDir">the server</b>. Use the Files tab to copy them to this phone.</p>
 
       <button id="addBtn" class="btn primary block">Add to queue</button>
@@ -72,8 +85,22 @@
   </section>
 
   <section data-tab="settings" hidden class="card-stack">
+    <div class="card" id="premiumCard">
+      <h2>Premium</h2>
+      <p id="premStatus" class="prem-status"></p>
+      <div id="premFree">
+        <p id="premMsg" class="hint"></p>
+        <a id="buyBtn" class="btn primary block center-text" target="_blank" rel="noopener" hidden>Get Premium</a>
+        <label for="codeInput">Activation code</label>
+        <textarea id="codeInput" rows="3" spellcheck="false" autocapitalize="characters" autocomplete="off" placeholder="YTDP-XXXXXX-XXXXXX-..."></textarea>
+        <button id="activateBtn" class="btn block">Activate Premium</button>
+      </div>
+      <button id="deactivateBtn" class="btn block" hidden>Remove Premium from this device</button>
+    </div>
+
     <div class="card">
       <h2>Limit downloads</h2>
+      <p id="limitLock" class="hint lock" hidden></p>
       <div class="row wrap gap center">
         <span>Max</span><input id="limCount" type="number" min="0" max="1000" inputmode="numeric" class="num">
         <span>downloads per</span>
